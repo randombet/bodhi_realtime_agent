@@ -8,6 +8,7 @@ import {
 	DEFAULT_GEMINI_REALTIME_INPUT_CONFIG,
 	GeminiLiveTransport,
 	type LiveUsageMetadata,
+	declaresReplayedHistory,
 	defaultsToBlockingBehavior,
 	resolveGeminiRealtimeInputConfig,
 } from '../../src/transport/gemini-live-transport.js';
@@ -3761,6 +3762,67 @@ describe('GeminiLiveTransport', () => {
 			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
 			await transport.connect();
 			expect(setupConfig()).not.toHaveProperty('historyConfig');
+		});
+
+		it.each([
+			['gemini-3.1-flash-live-preview', true],
+			['gemini-3.8-live', true],
+			['gemini-3.8-live-extended-thinking', true],
+			['gemini-2.5-flash-native-audio-preview-12-2025', false],
+			['gemini-2.5-flash-native-audio-preview-09-2025', false],
+			['gemini-live-2.5-flash-preview', false],
+			['some-other-live-model', false],
+		])('declaresReplayedHistory(%s) is %s', (model, declared) => {
+			expect(declaresReplayedHistory(model)).toBe(declared);
+		});
+
+		const replayOn = async (model: string, kind: 'reconnect' | 'transfer') => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key', model }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			mockSession.sendRealtimeInput.mockClear();
+			transport.onSessionReady = () => transport.sendAudio('AAAA');
+			if (kind === 'reconnect') {
+				await transport.reconnect({ conversationHistory: HISTORY });
+			} else {
+				await transport.transferSession(
+					{ instructions: 'New agent' },
+					{ conversationHistory: HISTORY },
+				);
+			}
+			const [history] = mockSession.sendClientContent.mock.invocationCallOrder;
+			const [audio] = mockSession.sendRealtimeInput.mock.invocationCallOrder;
+			return { history: history as number, audio: audio as number };
+		};
+
+		describe.each(['reconnect', 'transfer'] as const)('a %s that replays', (kind) => {
+			it.each([
+				'gemini-3.1-flash-live-preview',
+				'gemini-3.8-live',
+				'gemini-3.8-live-extended-thinking',
+			])('on %s declares the history and ends it, before readiness', async (model) => {
+				const order = await replayOn(model, kind);
+				expect(setupConfig().historyConfig).toEqual(DECLARED);
+				expect(mockSession.sendClientContent).toHaveBeenCalledTimes(1);
+				expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+					expect.objectContaining({ turnComplete: true }),
+				);
+				expect(order.history).toBeLessThan(order.audio);
+			});
+
+			it.each(['gemini-2.5-flash-native-audio-preview-12-2025', 'some-other-live-model'])(
+				'on %s sends the quiet replay once the connection is up, as before',
+				async (model) => {
+					const order = await replayOn(model, kind);
+					expect(setupConfig()).not.toHaveProperty('historyConfig');
+					expect(mockSession.sendClientContent).toHaveBeenCalledTimes(1);
+					expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+						expect.objectContaining({ turnComplete: false }),
+					);
+					// After connect() returned, so after the readiness callback.
+					expect(order.audio).toBeLessThan(order.history);
+				},
+			);
 		});
 
 		it('a reconnect that replays the conversation declares it, then ends the history', async () => {

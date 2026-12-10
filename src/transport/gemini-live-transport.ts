@@ -197,6 +197,16 @@ export function defaultsToBlockingBehavior(model: string): boolean {
 	return /^gemini-3\.8(?:[-.]|$)/.test(model);
 }
 
+/** Whether a reconnect or transfer that replays the conversation into a fresh
+ *  connection of `model` declares it as initial history: `historyConfig` in the
+ *  setup, and a replay ending with `turnComplete: true`. The Gemini 3.x Live
+ *  models do. Every other model, the 2.5 ones included, gets the quiet replay
+ *  (`turnComplete: false`, no `historyConfig`) after the connection is up, as
+ *  before: a model that ignored `historyConfig` would answer the replay. */
+export function declaresReplayedHistory(model: string): boolean {
+	return /^gemini-3[.-]/i.test(model);
+}
+
 /**
  * Deep-merges a user-supplied realtimeInputConfig over
  * DEFAULT_GEMINI_REALTIME_INPUT_CONFIG. Merge depth is exactly one level into
@@ -730,8 +740,8 @@ export class GeminiLiveTransport implements LLMTransport {
 	private _firstAudioFired = false;
 	/** Whether the transport should emit text output (used by external TTS pipelines). */
 	private _textMode = false;
-	/** The conversation reconnect() or transferSession() replays into the dial they
-	 *  start next; that connect() takes and clears it. */
+	/** The conversation #connectReplaying() declares as the next dial's initial
+	 *  history; that connect() takes and clears it. */
 	private nextDialHistory: ReplayItem[] | null = null;
 	/** The current dial's initial history, sent when its setupComplete arrives, and
 	 *  how that dial fails if the send throws. */
@@ -925,7 +935,7 @@ export class GeminiLiveTransport implements LLMTransport {
 	 *  it is applied before connecting.
 	 */
 	async connect(transportConfig?: LLMTransportConfig): Promise<void> {
-		// Read before any await: set by reconnect()/transferSession() for this dial only.
+		// Read before any await: set by #connectReplaying() for this dial only.
 		const initialHistory = this.nextDialHistory;
 		this.nextDialHistory = null;
 		if (transportConfig) {
@@ -1491,11 +1501,22 @@ export class GeminiLiveTransport implements LLMTransport {
 				!resumptionHandle && typeof stateOrHandle === 'object'
 					? stateOrHandle?.conversationHistory
 					: undefined;
-			this.nextDialHistory = history?.length ? history : null;
-			await this.connect();
+			await this.#connectReplaying(history);
 		} finally {
 			clearTimeout(timer);
 		}
+	}
+
+	/** Dial, and replay `history` into the new connection: as its declared initial
+	 *  history on a model that takes one ({@link declaresReplayedHistory}), sent at
+	 *  setupComplete, else as one quiet batch once connect() has returned. */
+	async #connectReplaying(history: ReplayItem[] | undefined): Promise<void> {
+		const items = history?.length ? history : null;
+		const declared =
+			items !== null && declaresReplayedHistory(this.config.model ?? DEFAULT_GEMINI_LIVE_MODEL);
+		this.nextDialHistory = declared ? items : null;
+		await this.connect();
+		if (items && !declared) this.#replayHistory(items);
 	}
 
 	get currentDialGen(): number {
@@ -2063,8 +2084,7 @@ export class GeminiLiveTransport implements LLMTransport {
 		// present. Only replay for a fresh session that has no resumption handle.
 		const history = resumingSession ? undefined : state?.conversationHistory;
 		await this.disconnect();
-		this.nextDialHistory = history?.length ? history : null;
-		await this.connect();
+		await this.#connectReplaying(history);
 	}
 
 	// --- Private helpers ---
