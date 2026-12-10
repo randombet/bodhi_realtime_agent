@@ -38,8 +38,7 @@
 								"required": [
 									"orderNumber"
 								]
-							},
-							"behavior": "BLOCKING"
+							}
 						}
 					]
 				}

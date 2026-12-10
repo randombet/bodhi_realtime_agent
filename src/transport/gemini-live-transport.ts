@@ -198,15 +198,24 @@ export function isGemini3Or4LiveModel(model: string): boolean {
 	return /^gemini-3[.-]/i.test(model) || isGemini4LiveModel(model);
 }
 
+/** Live model variants that run functions NON_BLOCKING only: Google's Live API model
+ *  comparison (https://aistudio.google.com/docs/live-api/capabilities.md, row
+ *  "Asynchronous function calling") says Gemini 3.8 Live Extended Thinking supports
+ *  neither blocking mode nor function response scheduling. Either closes its socket
+ *  (1007): a BLOCKING declaration at setup, a response's `scheduling` when sent. */
+const NON_BLOCKING_ONLY_LIVE_MODEL = /-extended-thinking(?:-|$)/i;
+
 /** Whether a model gets {@link DEFAULT_FUNCTION_BEHAVIOR} when neither the tool
- *  nor the transport declares one. Only gemini-3.8 Live models do: they are the
- *  ones measured to run an undeclared call asynchronously. Every other model —
- *  gemini-3.1-flash-live-preview, the 2.5 native-audio models the examples pick
- *  — keeps the server's own default, which is the behavior they were tested on;
- *  an invalid behavior closes the socket with 1007, so an unmeasured model is
- *  never sent one on our initiative. */
+ *  nor the transport declares one. Only gemini-3.8 Live does: it is the one
+ *  measured to run an undeclared call asynchronously. A NON_BLOCKING-only variant
+ *  ({@link NON_BLOCKING_ONLY_LIVE_MODEL}) gets none: its server default can only be
+ *  NON_BLOCKING, and declaring that instead would put `scheduling` on its function
+ *  responses, which it refuses. Every other model — gemini-3.1-flash-live-preview,
+ *  the 2.5 native-audio models the examples pick — keeps the server's own default,
+ *  which is the behavior they were tested on; an invalid behavior closes the socket
+ *  with 1007, so an unmeasured model is never sent one on our initiative. */
 export function defaultsToBlockingBehavior(model: string): boolean {
-	return /^gemini-3\.8(?:[-.]|$)/.test(model);
+	return /^gemini-3\.8(?:[-.]|$)/.test(model) && !NON_BLOCKING_ONLY_LIVE_MODEL.test(model);
 }
 
 /** Whether a reconnect or transfer that replays the conversation into a fresh
@@ -1936,10 +1945,12 @@ export class GeminiLiveTransport implements LLMTransport {
 		if (!this.session) return;
 		if (this.bufferIfWindingDown(() => this.sendToolResult(result))) return;
 		// Gemini honours `scheduling` only on a NON_BLOCKING function, so it is sent only for a tool
-		// declared that way on the connected session; every other result keeps the plain wire format.
+		// declared that way on the connected session, and never to a model that refuses it.
 		const behavior = this.liveBehaviors.byTool.get(result.name) ?? this.liveBehaviors.fallback;
 		const scheduling =
-			behavior === 'NON_BLOCKING' && result.scheduling
+			behavior === 'NON_BLOCKING' &&
+			result.scheduling &&
+			!NON_BLOCKING_ONLY_LIVE_MODEL.test(this.config.model ?? DEFAULT_GEMINI_LIVE_MODEL)
 				? GEMINI_SCHEDULING[result.scheduling]
 				: undefined;
 		this.session.sendToolResponse({

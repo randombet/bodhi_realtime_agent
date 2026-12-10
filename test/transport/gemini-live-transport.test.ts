@@ -262,6 +262,51 @@ describe('GeminiLiveTransport', () => {
 			},
 		);
 
+		// Extended Thinking runs functions NON_BLOCKING only: a BLOCKING declaration closes its
+		// setup (1007), and a NON_BLOCKING one would put scheduling on its responses, refused too.
+		it.each(['gemini-3.8-live-extended-thinking', 'gemini-3.8-live-extended-thinking-preview-01'])(
+			'sends no behavior on a NON_BLOCKING-only 3.8 variant (%s)',
+			async (model) => {
+				expect(defaultsToBlockingBehavior(model)).toBe(false);
+				expect(await declarationOf(model)).not.toHaveProperty('behavior');
+			},
+		);
+
+		it('sends no scheduling on a NON_BLOCKING-only 3.8 variant whose tool sets no behavior', async () => {
+			const transport = new GeminiLiveTransport(
+				{
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live-extended-thinking',
+					tools: [createTestTool()],
+				},
+				{},
+			);
+			await transport.connect();
+			transport.sendToolResult({ id: 'fc_1', name: 'search', result: {}, scheduling: 'when_idle' });
+			const [call] = mockSession.sendToolResponse.mock.calls.at(-1) as [
+				{ functionResponses: Array<Record<string, unknown>> },
+			];
+			expect(call.functionResponses[0]).not.toHaveProperty('scheduling');
+		});
+
+		it('sends no scheduling on a NON_BLOCKING-only 3.8 variant even for a NON_BLOCKING tool', async () => {
+			const transport = new GeminiLiveTransport(
+				{
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live-extended-thinking',
+					tools: [createTestTool()],
+					functionBehavior: 'NON_BLOCKING',
+				},
+				{},
+			);
+			await transport.connect();
+			transport.sendToolResult({ id: 'fc_1', name: 'search', result: {}, scheduling: 'silent' });
+			const [call] = mockSession.sendToolResponse.mock.calls.at(-1) as [
+				{ functionResponses: Array<Record<string, unknown>> },
+			];
+			expect(call.functionResponses[0]).not.toHaveProperty('scheduling');
+		});
+
 		it('still writes an explicit transport functionBehavior on an unmeasured model', async () => {
 			const transport = new GeminiLiveTransport(
 				{
