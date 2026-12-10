@@ -21,6 +21,9 @@ const MODELS = [
 	'gemini-3.1-flash-live-preview',
 	'gemini-3.8-live',
 	'gemini-3.8-live-extended-thinking',
+	'gemini-4-live',
+	// An id no model check recognizes: what any model the checks do not know is sent.
+	'unknown-live-model',
 ] as const;
 
 type Model = (typeof MODELS)[number];

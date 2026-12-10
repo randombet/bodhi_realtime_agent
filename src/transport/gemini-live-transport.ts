@@ -177,8 +177,9 @@ export function silenceFrameBase64(format: AudioFormatSpec, durationMs: number):
  * `behavior` declared on a function whose tool sets none, when the transport's
  * `functionBehavior` is unset too. Gemini Live models differ when a
  * declaration carries no `behavior`: gemini-3.1-flash-live-preview calls
- * functions synchronously only, while gemini-3.8-live runs a call NON_BLOCKING
- * and ends the model turn right after the toolCall, before the result exists.
+ * functions synchronously only, while gemini-3.8-live (and gemini-4-live at its
+ * default MINIMAL thinking level) runs a call NON_BLOCKING and ends the model
+ * turn right after the toolCall, before the result exists.
  * Declaring BLOCKING keeps `execution: 'inline'` meaning what it says: the
  * model waits for the result, and a call and the answer spoken from it are one
  * turn. Set `functionBehavior: 'NON_BLOCKING'`, or `behavior` on a tool, to opt
@@ -187,7 +188,8 @@ export function silenceFrameBase64(format: AudioFormatSpec, durationMs: number):
 export const DEFAULT_FUNCTION_BEHAVIOR: FunctionBehavior = 'BLOCKING';
 
 /** Whether `model` is Gemini 4 Live: `gemini-4-live`, or an id that extends it
- *  (`gemini-4-live-…`). */
+ *  (`gemini-4-live-…`). Each model check below gives it the path gemini-3.8
+ *  Live takes. */
 export function isGemini4LiveModel(model: string): boolean {
 	return /^gemini-4-live(?:-|$)/.test(model);
 }
@@ -206,16 +208,41 @@ export function isGemini3Or4LiveModel(model: string): boolean {
 const NON_BLOCKING_ONLY_LIVE_MODEL = /-extended-thinking(?:-|$)/i;
 
 /** Whether a model gets {@link DEFAULT_FUNCTION_BEHAVIOR} when neither the tool
- *  nor the transport declares one. Only gemini-3.8 Live does: it is the one
- *  measured to run an undeclared call asynchronously. A NON_BLOCKING-only variant
- *  ({@link NON_BLOCKING_ONLY_LIVE_MODEL}) gets none: its server default can only be
- *  NON_BLOCKING, and declaring that instead would put `scheduling` on its function
- *  responses, which it refuses. Every other model — gemini-3.1-flash-live-preview,
- *  the 2.5 native-audio models the examples pick — keeps the server's own default,
- *  which is the behavior they were tested on; an invalid behavior closes the socket
- *  with 1007, so an unmeasured model is never sent one on our initiative. */
+ *  nor the transport declares one. Only gemini-3.8 Live and gemini-4-live do: 3.8
+ *  Live was measured to run an undeclared call asynchronously, and Google
+ *  documents the same NON_BLOCKING default for 4 Live at its default MINIMAL
+ *  thinking level (https://aistudio.google.com/docs/live-api/capabilities.md, row
+ *  "Asynchronous function calling"). A NON_BLOCKING-only variant ({@link NON_BLOCKING_ONLY_LIVE_MODEL})
+ *  gets none: its server default can only be NON_BLOCKING, and declaring that
+ *  instead would put `scheduling` on its function responses, which it refuses.
+ *  Every other model — gemini-3.1-flash-live-preview, the 2.5 native-audio models
+ *  the examples pick — keeps the server's own default, which is the behavior they
+ *  were tested on; an invalid behavior closes the socket with 1007, so an
+ *  unmeasured model is never sent one on our initiative. */
 export function defaultsToBlockingBehavior(model: string): boolean {
-	return /^gemini-3\.8(?:[-.]|$)/.test(model) && !NON_BLOCKING_ONLY_LIVE_MODEL.test(model);
+	return (
+		(/^gemini-3\.8(?:[-.]|$)/.test(model) || isGemini4LiveModel(model)) &&
+		!NON_BLOCKING_ONLY_LIVE_MODEL.test(model)
+	);
+}
+
+/** Whether `model` is a native-audio Live model, which rejects the TEXT response
+ *  modality. Beyond the explicit "native-audio" names, all Gemini 3.x Live models
+ *  and gemini-4-live are native-audio (the suffix was dropped once it became the
+ *  only mode). */
+export function isNativeAudioLiveModel(model: string): boolean {
+	return /native-audio/i.test(model) || /^gemini-3[.-]/i.test(model) || isGemini4LiveModel(model);
+}
+
+/** Whether generation-triggering content goes to `model` as realtime text
+ *  (`sendRealtimeInput({ text })`) instead of client content: the Gemini 3.x Live
+ *  models, gemini-4-live, and the 2.5 Live and native-audio models. */
+export function usesRealtimeTextForContent(model: string): boolean {
+	return (
+		/^gemini-3(?:\.\d+)?-.*live/i.test(model) ||
+		/^gemini-2\.5-.*(?:live|native-audio)/i.test(model) ||
+		isGemini4LiveModel(model)
+	);
 }
 
 /** Whether a reconnect or transfer that replays the conversation into a fresh
@@ -386,9 +413,9 @@ export interface GeminiTransportOptions {
 	mediaResolution?: GeminiMediaResolution;
 	/** Default `behavior` written on every function declaration that does not set its own.
 	 *  Unset means `'BLOCKING'` ({@link DEFAULT_FUNCTION_BEHAVIOR}) on gemini-3.8 Live
-	 *  models, whose own default is asynchronous; on every other model it sends no
-	 *  `behavior`, leaving the server default those models were measured with
-	 *  ({@link defaultsToBlockingBehavior}). */
+	 *  models and gemini-4-live, whose own default is asynchronous; on every other
+	 *  model it sends no `behavior`, leaving the server default those models were
+	 *  measured with ({@link defaultsToBlockingBehavior}). */
 	functionBehavior?: FunctionBehavior;
 	/** Enable Gemini's built-in Google Search grounding. */
 	googleSearch?: boolean;
@@ -975,10 +1002,8 @@ export class GeminiLiveTransport implements LLMTransport {
 		});
 
 		const model = this.config.model ?? DEFAULT_GEMINI_LIVE_MODEL;
-		// Native-audio Live models reject the TEXT response modality. Beyond the
-		// explicit "native-audio" names, all Gemini 3.x Live models are
-		// native-audio (the suffix was dropped once it became the only mode).
-		const isNativeAudioModel = /native-audio/i.test(model) || /^gemini-3[.-]/i.test(model);
+		// Native-audio Live models reject the TEXT response modality.
+		const isNativeAudioModel = isNativeAudioLiveModel(model);
 		const nativeAudioTextFallback = this._textMode && isNativeAudioModel;
 		this._textFromOutputTranscription = nativeAudioTextFallback;
 
@@ -1792,11 +1817,7 @@ export class GeminiLiveTransport implements LLMTransport {
 
 	private shouldUseRealtimeTextForContent(): boolean {
 		// The model this connection dials: an unset one is the default, a 3.x Live model.
-		const model = this.config.model ?? DEFAULT_GEMINI_LIVE_MODEL;
-		return (
-			/^gemini-3(?:\.\d+)?-.*live/i.test(model) ||
-			/^gemini-2\.5-.*(?:live|native-audio)/i.test(model)
-		);
+		return usesRealtimeTextForContent(this.config.model ?? DEFAULT_GEMINI_LIVE_MODEL);
 	}
 
 	/** Send provider-neutral content turns to Gemini. Converts ContentTurn to Gemini format. */
