@@ -9,7 +9,10 @@ import {
 	GeminiLiveTransport,
 	type LiveUsageMetadata,
 	defaultsToBlockingBehavior,
+	isGemini4LiveModel,
+	isNativeAudioLiveModel,
 	resolveGeminiRealtimeInputConfig,
+	usesRealtimeTextForContent,
 } from '../../src/transport/gemini-live-transport.js';
 import type { ToolDefinition } from '../../src/types/tool.js';
 import type {
@@ -242,8 +245,9 @@ describe('GeminiLiveTransport', () => {
 		};
 
 		// 3.8 Live runs an undeclared call NON_BLOCKING and ends the turn before the
-		// result exists, so it is declared BLOCKING. undefined is 3.8: it is the default.
-		it.each(['gemini-3.8-live', undefined])(
+		// result exists, so it is declared BLOCKING; Google documents the same default
+		// for 4 Live at MINIMAL thinking. undefined is 3.8: it is the default.
+		it.each(['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-4-live', undefined])(
 			'declares BLOCKING when neither the tool nor the transport sets a behavior (model %s)',
 			async (model) => {
 				expect(DEFAULT_FUNCTION_BEHAVIOR).toBe('BLOCKING');
@@ -251,15 +255,17 @@ describe('GeminiLiveTransport', () => {
 			},
 		);
 
-		// Only 3.8 was measured. An invalid behavior closes the socket with 1007, so every
-		// other model keeps the server default it was tested on — no behavior is sent.
-		it.each(['gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-preview-12-2025'])(
-			'sends no behavior on an unmeasured model (%s)',
-			async (model) => {
-				expect(defaultsToBlockingBehavior(model)).toBe(false);
-				expect(await declarationOf(model)).not.toHaveProperty('behavior');
-			},
-		);
+		// Only 3.8 was measured, and only 4 Live is documented to share its default. An invalid
+		// behavior closes the socket with 1007, so every other model keeps the server default
+		// it was tested on — no behavior is sent.
+		it.each([
+			'gemini-3.1-flash-live-preview',
+			'gemini-2.5-flash-native-audio-preview-12-2025',
+			'unknown-live-model',
+		])('sends no behavior on an unmeasured model (%s)', async (model) => {
+			expect(defaultsToBlockingBehavior(model)).toBe(false);
+			expect(await declarationOf(model)).not.toHaveProperty('behavior');
+		});
 
 		it('still writes an explicit transport functionBehavior on an unmeasured model', async () => {
 			const transport = new GeminiLiveTransport(
@@ -2207,8 +2213,8 @@ describe('GeminiLiveTransport', () => {
 			);
 		});
 
-		it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live'])(
-			'uses AUDIO + outputAudioTranscription in text mode for Gemini 3.x live models (%s)',
+		it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live', 'gemini-4-live'])(
+			'uses AUDIO + outputAudioTranscription in text mode for Gemini 3.x and 4 live models (%s)',
 			async (model) => {
 				const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
 				await transport.connect({
@@ -2633,8 +2639,8 @@ describe('GeminiLiveTransport', () => {
 			});
 		});
 
-		it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live'])(
-			'uses realtime text for generation-triggering content on Gemini 3 live models (%s)',
+		it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live', 'gemini-4-live'])(
+			'uses realtime text for generation-triggering content on Gemini 3 and 4 live models (%s)',
 			async (model) => {
 				const transport = new GeminiLiveTransport({ apiKey: 'test-key', model }, {});
 				await transport.connect();
@@ -2675,8 +2681,8 @@ describe('GeminiLiveTransport', () => {
 			expect(mockSession.sendClientContent).not.toHaveBeenCalled();
 		});
 
-		it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live', undefined])(
-			'keeps non-generating content on clientContent for Gemini 3 live models (%s)',
+		it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live', 'gemini-4-live', undefined])(
+			'keeps non-generating content on clientContent for Gemini 3 and 4 live models (%s)',
 			async (model) => {
 				const transport = new GeminiLiveTransport({ apiKey: 'test-key', model }, {});
 				await transport.connect();
@@ -3988,4 +3994,65 @@ describe('resolveGeminiRealtimeInputConfig', () => {
 		});
 		expect(JSON.stringify(DEFAULT_GEMINI_REALTIME_INPUT_CONFIG)).toBe(before);
 	});
+});
+
+describe('Gemini Live model checks', () => {
+	// Each model's path through the transport's three model checks. gemini-4-live
+	// takes gemini-3.8 Live's path in all three; an id no check knows keeps the fallback.
+	const cases = [
+		{
+			model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+			blocking: false,
+			nativeAudio: true,
+			realtimeText: true,
+		},
+		{
+			model: 'gemini-3.1-flash-live-preview',
+			blocking: false,
+			nativeAudio: true,
+			realtimeText: true,
+		},
+		{ model: 'gemini-3.8-live', blocking: true, nativeAudio: true, realtimeText: true },
+		{
+			model: 'gemini-3.8-live-extended-thinking',
+			blocking: true,
+			nativeAudio: true,
+			realtimeText: true,
+		},
+		{ model: 'gemini-4-live', blocking: true, nativeAudio: true, realtimeText: true },
+		// An id that extends gemini-4-live, as a dated or variant release would.
+		{
+			model: 'gemini-4-live-preview-01-2027',
+			blocking: true,
+			nativeAudio: true,
+			realtimeText: true,
+		},
+		{ model: 'unknown-live-model', blocking: false, nativeAudio: false, realtimeText: false },
+	];
+
+	it.each(cases)('$model: BLOCKING by default is $blocking', ({ model, blocking }) => {
+		expect(defaultsToBlockingBehavior(model)).toBe(blocking);
+	});
+
+	it.each(cases)('$model: native audio is $nativeAudio', ({ model, nativeAudio }) => {
+		expect(isNativeAudioLiveModel(model)).toBe(nativeAudio);
+	});
+
+	it.each(cases)(
+		'$model: generating content as realtime text is $realtimeText',
+		({ model, realtimeText }) => {
+			expect(usesRealtimeTextForContent(model)).toBe(realtimeText);
+		},
+	);
+
+	it.each(['gemini-4-live', 'gemini-4-live-preview-01-2027'])('%s is Gemini 4 Live', (model) => {
+		expect(isGemini4LiveModel(model)).toBe(true);
+	});
+
+	it.each(['gemini-3.8-live', 'gemini-4', 'gemini-4.1-live', 'gemini-40-live', 'gemini-4-lively'])(
+		'%s is not Gemini 4 Live',
+		(model) => {
+			expect(isGemini4LiveModel(model)).toBe(false);
+		},
+	);
 });

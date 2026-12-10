@@ -3,8 +3,7 @@
 		"model": "models/gemini-4-live",
 		"generationConfig": {
 			"responseModalities": [
-				"AUDIO",
-				"TEXT"
+				"AUDIO"
 			]
 		},
 		"systemInstruction": {
@@ -31,12 +30,14 @@
 							"required": [
 								"orderNumber"
 							]
-						}
+						},
+						"behavior": "BLOCKING"
 					}
 				]
 			}
 		],
 		"sessionResumption": {},
-		"inputAudioTranscription": {}
+		"inputAudioTranscription": {},
+		"outputAudioTranscription": {}
 	}
 }
