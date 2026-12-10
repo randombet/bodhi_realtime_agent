@@ -3825,6 +3825,59 @@ describe('GeminiLiveTransport', () => {
 			);
 		});
 
+		// The order main keeps: the replay is sent once connect() has returned, so after
+		// setup-ok and both readiness callbacks.
+		const MAIN_REPLAY_ORDER = ['onSetupComplete', 'onSessionReady', 'replay'];
+		const replayCallOrder = async (model: string, kind: 'reconnect' | 'transfer') => {
+			const onSetupComplete = vi.fn();
+			const onSessionReady = vi.fn();
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key', model }, { onSetupComplete });
+			await transport.connect();
+			onSetupComplete.mockClear();
+			mockSession.sendClientContent.mockClear();
+			transport.onSessionReady = onSessionReady;
+			if (kind === 'reconnect') {
+				await transport.reconnect({ conversationHistory: HISTORY });
+			} else {
+				await transport.transferSession(
+					{ instructions: 'New agent' },
+					{ conversationHistory: HISTORY },
+				);
+			}
+			const calls = {
+				onSetupComplete: onSetupComplete.mock.invocationCallOrder,
+				onSessionReady: onSessionReady.mock.invocationCallOrder,
+				replay: mockSession.sendClientContent.mock.invocationCallOrder,
+			};
+			for (const order of Object.values(calls)) expect(order).toHaveLength(1);
+			return Object.entries(calls)
+				.sort(([, a], [, b]) => (a[0] as number) - (b[0] as number))
+				.map(([name]) => name);
+		};
+
+		describe.each(['reconnect', 'transfer'] as const)('the order of a %s replay', (kind) => {
+			it.each([
+				'gemini-2.5-flash-native-audio-preview-12-2025',
+				'gemini-2.5-flash-native-audio-preview-09-2025',
+				'some-other-live-model',
+			])("on %s is main's: the readiness callbacks, then the replay", async (model) => {
+				expect(await replayCallOrder(model, kind)).toEqual(MAIN_REPLAY_ORDER);
+			});
+
+			// A declared history is history only until its turnComplete, and realtime input
+			// is taken only after it; the readiness callbacks may already send some.
+			it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live'])(
+				'on %s sends the declared history before the readiness callbacks',
+				async (model) => {
+					expect(await replayCallOrder(model, kind)).toEqual([
+						'replay',
+						'onSetupComplete',
+						'onSessionReady',
+					]);
+				},
+			);
+		});
+
 		it('a reconnect that replays the conversation declares it, then ends the history', async () => {
 			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
 			await transport.connect();
