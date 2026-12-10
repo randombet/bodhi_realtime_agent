@@ -30,7 +30,6 @@
 import 'dotenv/config';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createSdkMcpServer, tool as mcpTool } from '@anthropic-ai/claude-agent-sdk';
-import { GoogleGenAI } from '@google/genai';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { VoiceSession } from '../../src/core/voice-session.js';
@@ -39,6 +38,7 @@ import type { MainAgent, SubagentConfig } from '../../src/types/agent.js';
 import type { ToolDefinition } from '../../src/types/tool.js';
 import { assertMacOS, sendEmail } from './apple-mail-sender.js';
 import { askClaudeTool, createClaudeCodeSubagentConfig } from './claude-code-tools.js';
+import { geminiApiKeyClient } from '../../src/transport/gemini-api-client.js';
 
 // =============================================================================
 // Helpers
@@ -212,7 +212,7 @@ const imageSubagent: SubagentConfig = {
 			}),
 			execute: async ({ prompt }) => {
 				console.log(`${ts()} [Subagent] create_image: ${prompt}`);
-				const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+				const ai = geminiApiKeyClient(GEMINI_API_KEY);
 				const response = await ai.models.generateContent({
 					model: 'gemini-2.5-flash-image',
 					contents: prompt,
