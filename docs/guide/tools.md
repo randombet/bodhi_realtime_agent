@@ -21,8 +21,12 @@ on a model that does not get it by default.
 
 `gemini-3.8-live-extended-thinking` runs functions `NON_BLOCKING` only: it
 refuses a `BLOCKING` declaration at setup, and function response scheduling on
-any call. Its functions are sent no `behavior` unless you set one, and a tool
-result's `scheduling` is never sent to it. Do not set `'BLOCKING'` on it.
+any call. Its functions are sent no `behavior` unless you set `'NON_BLOCKING'`;
+a `'BLOCKING'` on a tool or in `functionBehavior` is ignored there, with a
+warning. No function response sent to it carries `scheduling`. It also needs a
+thinking level, which the transport does not send: without one it closes the
+connection at setup ("Thinking level must be specified for this model."), so a
+session on it does not start today.
 
 ## Tool basics
 
