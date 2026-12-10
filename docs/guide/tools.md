@@ -17,6 +17,11 @@ sent no `behavior` and keep the server default they were measured with. Set
 `'NON_BLOCKING'` to opt into asynchronous calls, or `'BLOCKING'` to ask for it
 on a model that does not get it by default.
 
+`gemini-3.8-live-extended-thinking` runs functions `NON_BLOCKING` only: it
+refuses a `BLOCKING` declaration at setup, and function response scheduling on
+any call. Its functions are sent no `behavior` unless you set one, and a tool
+result's `scheduling` is never sent to it. Do not set `'BLOCKING'` on it.
+
 ## Tool basics
 
 Each tool defines:

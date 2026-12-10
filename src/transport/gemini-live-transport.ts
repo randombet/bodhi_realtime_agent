@@ -194,16 +194,35 @@ export function isGemini4LiveModel(model: string): boolean {
 	return /^gemini-4-live(?:-|$)/.test(model);
 }
 
+/** Whether `model` is a Gemini 3.x Live model or Gemini 4 Live: the models the
+ *  model checks below treat alike. */
+export function isGemini3Or4LiveModel(model: string): boolean {
+	return /^gemini-3[.-]/i.test(model) || isGemini4LiveModel(model);
+}
+
+/** Live model variants that run functions NON_BLOCKING only: Google's Live API model
+ *  comparison (https://aistudio.google.com/docs/live-api/capabilities.md, row
+ *  "Asynchronous function calling") says Gemini 3.8 Live Extended Thinking supports
+ *  neither blocking mode nor function response scheduling. Either closes its socket
+ *  (1007): a BLOCKING declaration at setup, a response's `scheduling` when sent. */
+const NON_BLOCKING_ONLY_LIVE_MODEL = /-extended-thinking(?:-|$)/i;
+
 /** Whether a model gets {@link DEFAULT_FUNCTION_BEHAVIOR} when neither the tool
- *  nor the transport declares one. Only gemini-3.8 Live models and gemini-4-live
- *  do: 3.8 Live was measured to run an undeclared call asynchronously, and Google
+ *  nor the transport declares one. Only gemini-3.8 Live and gemini-4-live do: 3.8
+ *  Live was measured to run an undeclared call asynchronously, and Google
  *  documents the same NON_BLOCKING default for 4 Live at its default MINIMAL
- *  thinking level. Every other model — gemini-3.1-flash-live-preview, the 2.5
- *  native-audio models the examples pick — keeps the server's own default, which
- *  is the behavior they were tested on; an invalid behavior closes the socket
- *  with 1007, so an unmeasured model is never sent one on our initiative. */
+ *  thinking level. A NON_BLOCKING-only variant ({@link NON_BLOCKING_ONLY_LIVE_MODEL})
+ *  gets none: its server default can only be NON_BLOCKING, and declaring that
+ *  instead would put `scheduling` on its function responses, which it refuses.
+ *  Every other model — gemini-3.1-flash-live-preview, the 2.5 native-audio models
+ *  the examples pick — keeps the server's own default, which is the behavior they
+ *  were tested on; an invalid behavior closes the socket with 1007, so an
+ *  unmeasured model is never sent one on our initiative. */
 export function defaultsToBlockingBehavior(model: string): boolean {
-	return /^gemini-3\.8(?:[-.]|$)/.test(model) || isGemini4LiveModel(model);
+	return (
+		(/^gemini-3\.8(?:[-.]|$)/.test(model) || isGemini4LiveModel(model)) &&
+		!NON_BLOCKING_ONLY_LIVE_MODEL.test(model)
+	);
 }
 
 /** Whether `model` is a native-audio Live model, which rejects the TEXT response
@@ -223,6 +242,17 @@ export function usesRealtimeTextForContent(model: string): boolean {
 		/^gemini-2\.5-.*(?:live|native-audio)/i.test(model) ||
 		isGemini4LiveModel(model)
 	);
+}
+
+/** Whether a reconnect or transfer that replays the conversation into a fresh
+ *  connection of `model` declares it as initial history: `historyConfig` in the
+ *  setup, and a replay ending with `turnComplete: true`. The Gemini 3.x Live models
+ *  and Gemini 4 Live do ({@link isGemini3Or4LiveModel}). Every other model gets the
+ *  quiet replay (`turnComplete: false`, no `historyConfig`) once connect() has
+ *  returned, as before: 2.5 native audio closes a setup that carries `historyConfig`
+ *  (1007). */
+export function declaresReplayedHistory(model: string): boolean {
+	return isGemini3Or4LiveModel(model);
 }
 
 /**
@@ -758,8 +788,8 @@ export class GeminiLiveTransport implements LLMTransport {
 	private _firstAudioFired = false;
 	/** Whether the transport should emit text output (used by external TTS pipelines). */
 	private _textMode = false;
-	/** The conversation reconnect() or transferSession() replays into the dial they
-	 *  start next; that connect() takes and clears it. */
+	/** The conversation #connectReplaying() declares as the next dial's initial
+	 *  history; that connect() takes and clears it. */
 	private nextDialHistory: ReplayItem[] | null = null;
 	/** The current dial's initial history, sent when its setupComplete arrives, and
 	 *  how that dial fails if the send throws. */
@@ -953,7 +983,7 @@ export class GeminiLiveTransport implements LLMTransport {
 	 *  it is applied before connecting.
 	 */
 	async connect(transportConfig?: LLMTransportConfig): Promise<void> {
-		// Read before any await: set by reconnect()/transferSession() for this dial only.
+		// Read before any await: set by #connectReplaying() for this dial only.
 		const initialHistory = this.nextDialHistory;
 		this.nextDialHistory = null;
 		if (transportConfig) {
@@ -1517,11 +1547,22 @@ export class GeminiLiveTransport implements LLMTransport {
 				!resumptionHandle && typeof stateOrHandle === 'object'
 					? stateOrHandle?.conversationHistory
 					: undefined;
-			this.nextDialHistory = history?.length ? history : null;
-			await this.connect();
+			await this.#connectReplaying(history);
 		} finally {
 			clearTimeout(timer);
 		}
+	}
+
+	/** Dial, and replay `history` into the new connection: as its declared initial
+	 *  history on a model that takes one ({@link declaresReplayedHistory}), sent at
+	 *  setupComplete, else as one quiet batch once connect() has returned. */
+	async #connectReplaying(history: ReplayItem[] | undefined): Promise<void> {
+		const items = history?.length ? history : null;
+		const declared =
+			items !== null && declaresReplayedHistory(this.config.model ?? DEFAULT_GEMINI_LIVE_MODEL);
+		this.nextDialHistory = declared ? items : null;
+		await this.connect();
+		if (items && !declared) this.#replayHistory(items);
 	}
 
 	get currentDialGen(): number {
@@ -1924,10 +1965,12 @@ export class GeminiLiveTransport implements LLMTransport {
 		if (!this.session) return;
 		if (this.bufferIfWindingDown(() => this.sendToolResult(result))) return;
 		// Gemini honours `scheduling` only on a NON_BLOCKING function, so it is sent only for a tool
-		// declared that way on the connected session; every other result keeps the plain wire format.
+		// declared that way on the connected session, and never to a model that refuses it.
 		const behavior = this.liveBehaviors.byTool.get(result.name) ?? this.liveBehaviors.fallback;
 		const scheduling =
-			behavior === 'NON_BLOCKING' && result.scheduling
+			behavior === 'NON_BLOCKING' &&
+			result.scheduling &&
+			!NON_BLOCKING_ONLY_LIVE_MODEL.test(this.config.model ?? DEFAULT_GEMINI_LIVE_MODEL)
 				? GEMINI_SCHEDULING[result.scheduling]
 				: undefined;
 		this.session.sendToolResponse({
@@ -2085,8 +2128,7 @@ export class GeminiLiveTransport implements LLMTransport {
 		// present. Only replay for a fresh session that has no resumption handle.
 		const history = resumingSession ? undefined : state?.conversationHistory;
 		await this.disconnect();
-		this.nextDialHistory = history?.length ? history : null;
-		await this.connect();
+		await this.#connectReplaying(history);
 	}
 
 	// --- Private helpers ---
