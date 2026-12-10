@@ -16,7 +16,7 @@ import {
 	resolveGeminiRealtimeInputConfig,
 	usesRealtimeTextForContent,
 } from '../../src/transport/gemini-live-transport.js';
-import type { ToolDefinition } from '../../src/types/tool.js';
+import type { FunctionBehavior, ToolDefinition } from '../../src/types/tool.js';
 import type {
 	ContentTurn,
 	LLMTransport,
@@ -394,6 +394,152 @@ describe('GeminiLiveTransport', () => {
 			const [declaration] = await declarationsWith(transport);
 			expect(declaration).toHaveProperty('behavior', 'BLOCKING');
 			expect(warn).not.toHaveBeenCalled();
+			warn.mockRestore();
+		});
+
+		// The behavior map connect() builds is what sendToolResult reads to decide on scheduling,
+		// so it must hold the filtered behavior, not only the declarations.
+		type LiveBehaviors = {
+			byTool: Map<string, FunctionBehavior | undefined>;
+			fallback?: FunctionBehavior;
+		};
+		const behaviorMapOf = (transport: GeminiLiveTransport) =>
+			(transport as unknown as { liveBehaviors: LiveBehaviors }).liveBehaviors;
+		const behaviorTools = (): ToolDefinition[] => [
+			createTestTool(),
+			{ ...createTestTool(), name: 'restart', behavior: 'BLOCKING' },
+			{ ...createTestTool(), name: 'lookup', behavior: 'NON_BLOCKING' },
+		];
+		const quietWarn = () => vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+		it('builds the behavior map without BLOCKING on a NON_BLOCKING-only variant', async () => {
+			const warn = quietWarn();
+			const transport = new GeminiLiveTransport(
+				{
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live-extended-thinking',
+					tools: behaviorTools(),
+					functionBehavior: 'BLOCKING',
+				},
+				{},
+			);
+			await transport.connect();
+			const map = behaviorMapOf(transport);
+			expect([...map.byTool.entries()]).toEqual([
+				['search', undefined],
+				['restart', undefined],
+				['lookup', 'NON_BLOCKING'],
+			]);
+			expect(map.fallback).toBeUndefined();
+			warn.mockRestore();
+		});
+
+		it('keeps BLOCKING in the behavior map on 3.8 Live, and schedules only the NON_BLOCKING tool', async () => {
+			const transport = new GeminiLiveTransport(
+				{
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live',
+					tools: behaviorTools(),
+					functionBehavior: 'BLOCKING',
+				},
+				{},
+			);
+			await transport.connect();
+			const map = behaviorMapOf(transport);
+			expect([...map.byTool.entries()]).toEqual([
+				['search', undefined],
+				['restart', 'BLOCKING'],
+				['lookup', 'NON_BLOCKING'],
+			]);
+			expect(map.fallback).toBe('BLOCKING');
+			const schedulingFor = (name: string) => {
+				transport.sendToolResult({ id: `fc_${name}`, name, result: {}, scheduling: 'when_idle' });
+				const [call] = mockSession.sendToolResponse.mock.calls.at(-1) as [
+					{ functionResponses: Array<Record<string, unknown>> },
+				];
+				return call.functionResponses[0]?.scheduling;
+			};
+			expect(schedulingFor('search')).toBeUndefined();
+			expect(schedulingFor('restart')).toBeUndefined();
+			expect(schedulingFor('lookup')).toBe('WHEN_IDLE');
+		});
+
+		const blockingWarnings = (warn: ReturnType<typeof quietWarn>) =>
+			warn.mock.calls.map(([m]) => String(m)).filter((m) => m.includes('ignoring BLOCKING'));
+		const switchModel = async (transport: GeminiLiveTransport, model: string) => {
+			await transport.disconnect();
+			await transport.connect({ auth: { type: 'api_key', apiKey: 'test-key' }, model });
+		};
+
+		it('warns again for a new model, after a model with nothing to drop, and not on a reconnect', async () => {
+			const warn = quietWarn();
+			const blocking: ToolDefinition = {
+				...createTestTool(),
+				name: 'restart',
+				behavior: 'BLOCKING',
+			};
+			const transport = new GeminiLiveTransport(
+				{ apiKey: 'test-key', model: 'gemini-3.8-live', tools: [blocking] },
+				{},
+			);
+			await transport.connect();
+			expect(blockingWarnings(warn)).toHaveLength(0);
+
+			await switchModel(transport, 'gemini-3.8-live-extended-thinking');
+			expect(blockingWarnings(warn)).toHaveLength(1);
+			expect(blockingWarnings(warn)[0]).toContain('gemini-3.8-live-extended-thinking supports');
+			expect(behaviorMapOf(transport).byTool.get('restart')).toBeUndefined();
+			await transport.reconnect();
+			expect(blockingWarnings(warn)).toHaveLength(1);
+
+			await switchModel(transport, 'gemini-3.8-live');
+			expect(blockingWarnings(warn)).toHaveLength(1);
+			expect(behaviorMapOf(transport).byTool.get('restart')).toBe('BLOCKING');
+
+			await switchModel(transport, 'gemini-3.8-live-extended-thinking');
+			expect(blockingWarnings(warn)).toHaveLength(2);
+
+			await switchModel(transport, 'gemini-3.8-live-extended-thinking-preview-01');
+			expect(blockingWarnings(warn)).toHaveLength(3);
+			expect(blockingWarnings(warn)[2]).toContain(
+				'gemini-3.8-live-extended-thinking-preview-01 supports',
+			);
+			warn.mockRestore();
+		});
+
+		it('warns again when a transfer returns after dropping nothing, or drops something new', async () => {
+			const warn = quietWarn();
+			const tool = (name: string, behavior?: FunctionBehavior): ToolDefinition => ({
+				...createTestTool(),
+				name,
+				...(behavior && { behavior }),
+			});
+			const transport = new GeminiLiveTransport(
+				{
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live-extended-thinking',
+					tools: [tool('restart', 'BLOCKING')],
+				},
+				{},
+			);
+			await transport.connect();
+			expect(blockingWarnings(warn)).toEqual([expect.stringContaining('on tool "restart".')]);
+
+			await transport.transferSession({ tools: [tool('restart', 'NON_BLOCKING')] });
+			expect(blockingWarnings(warn)).toHaveLength(1);
+
+			await transport.transferSession({ tools: [tool('restart', 'BLOCKING')] });
+			expect(blockingWarnings(warn)).toHaveLength(2);
+			expect(blockingWarnings(warn)[1]).toContain('on tool "restart".');
+
+			await transport.transferSession({
+				tools: [tool('restart', 'BLOCKING'), tool('reboot', 'BLOCKING')],
+			});
+			expect(blockingWarnings(warn)).toHaveLength(3);
+			expect(blockingWarnings(warn)[2]).toContain('on tool "restart", tool "reboot".');
+
+			await transport.transferSession({ instructions: 'Next agent' });
+			expect(blockingWarnings(warn)).toHaveLength(3);
 			warn.mockRestore();
 		});
 
