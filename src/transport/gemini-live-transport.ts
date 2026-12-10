@@ -186,6 +186,18 @@ export function silenceFrameBase64(format: AudioFormatSpec, durationMs: number):
  */
 export const DEFAULT_FUNCTION_BEHAVIOR: FunctionBehavior = 'BLOCKING';
 
+/** Whether `model` is Gemini 4 Live: `gemini-4-live`, or an id that extends it
+ *  (`gemini-4-live-…`). */
+export function isGemini4LiveModel(model: string): boolean {
+	return /^gemini-4-live(?:-|$)/.test(model);
+}
+
+/** Whether `model` is a Gemini 3.x Live model or Gemini 4 Live: the models the
+ *  model checks below treat alike. */
+export function isGemini3Or4LiveModel(model: string): boolean {
+	return /^gemini-3[.-]/i.test(model) || isGemini4LiveModel(model);
+}
+
 /** Whether a model gets {@link DEFAULT_FUNCTION_BEHAVIOR} when neither the tool
  *  nor the transport declares one. Only gemini-3.8 Live models do: they are the
  *  ones measured to run an undeclared call asynchronously. Every other model —
@@ -199,12 +211,13 @@ export function defaultsToBlockingBehavior(model: string): boolean {
 
 /** Whether a reconnect or transfer that replays the conversation into a fresh
  *  connection of `model` declares it as initial history: `historyConfig` in the
- *  setup, and a replay ending with `turnComplete: true`. The Gemini 3.x Live
- *  models do. Every other model, the 2.5 ones included, gets the quiet replay
- *  (`turnComplete: false`, no `historyConfig`) after the connection is up, as
- *  before: a model that ignored `historyConfig` would answer the replay. */
+ *  setup, and a replay ending with `turnComplete: true`. The Gemini 3.x Live models
+ *  and Gemini 4 Live do ({@link isGemini3Or4LiveModel}). Every other model gets the
+ *  quiet replay (`turnComplete: false`, no `historyConfig`) once connect() has
+ *  returned, as before: 2.5 native audio closes a setup that carries `historyConfig`
+ *  (1007). */
 export function declaresReplayedHistory(model: string): boolean {
-	return /^gemini-3[.-]/i.test(model);
+	return isGemini3Or4LiveModel(model);
 }
 
 /**

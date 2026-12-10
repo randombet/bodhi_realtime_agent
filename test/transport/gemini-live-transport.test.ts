@@ -3768,6 +3768,8 @@ describe('GeminiLiveTransport', () => {
 			['gemini-3.1-flash-live-preview', true],
 			['gemini-3.8-live', true],
 			['gemini-3.8-live-extended-thinking', true],
+			['gemini-4-live', true],
+			['gemini-4-live-preview-01', true],
 			['gemini-2.5-flash-native-audio-preview-12-2025', false],
 			['gemini-2.5-flash-native-audio-preview-09-2025', false],
 			['gemini-live-2.5-flash-preview', false],
@@ -3800,6 +3802,7 @@ describe('GeminiLiveTransport', () => {
 				'gemini-3.1-flash-live-preview',
 				'gemini-3.8-live',
 				'gemini-3.8-live-extended-thinking',
+				'gemini-4-live',
 			])('on %s declares the history and ends it, before readiness', async (model) => {
 				const order = await replayOn(model, kind);
 				expect(setupConfig().historyConfig).toEqual(DECLARED);
@@ -3866,7 +3869,7 @@ describe('GeminiLiveTransport', () => {
 
 			// A declared history is history only until its turnComplete, and realtime input
 			// is taken only after it; the readiness callbacks may already send some.
-			it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live'])(
+			it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live', 'gemini-4-live'])(
 				'on %s sends the declared history before the readiness callbacks',
 				async (model) => {
 					expect(await replayCallOrder(model, kind)).toEqual([
