@@ -1,5 +1,6 @@
-import { GoogleGenAI } from '@google/genai';
+import type { GoogleGenAI } from '@google/genai';
 import type { STTAudioConfig, STTProvider } from '../types/transport.js';
+import { geminiApiKeyClient } from './gemini-api-client.js';
 
 /** Configuration for the Gemini batch STT provider. */
 export interface GeminiBatchSTTConfig {
@@ -110,7 +111,8 @@ export class GeminiBatchSTTProvider implements STTProvider {
 	onPartialTranscript?: (text: string) => void;
 
 	constructor(config: GeminiBatchSTTConfig) {
-		this.ai = new GoogleGenAI({ apiKey: config.apiKey });
+		// v1beta on the Developer API, as before @google/genai 3.0 moved its default to v1.
+		this.ai = geminiApiKeyClient(config.apiKey);
 		this.model = config.model;
 		this._contextHint = config.contextHint;
 	}

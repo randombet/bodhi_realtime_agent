@@ -34,6 +34,7 @@ import type {
 	UpstreamSlotCounters,
 } from '../types/transport.js';
 import { ConnectionLifecycleLedger } from './connection-lifecycle-ledger.js';
+import { GEMINI_DEVELOPER_API_VERSION, geminiApiKeyClient } from './gemini-api-client.js';
 import { normalizeGeminiUsageMetadata } from './realtime-usage-normalize.js';
 import { zodToJsonSchema } from './zod-to-schema.js';
 
@@ -240,7 +241,7 @@ export interface GeminiCredential {
 	/** An API key or an ephemeral token (`auth_tokens/…`), used for this one connection. */
 	apiKey: string;
 	/** Gemini API version for this connection (the SDK's ephemeral-token support
-	 *  expects `v1alpha`). Omitted, the SDK's default applies. */
+	 *  expects `v1alpha`). Omitted, `v1beta`. */
 	apiVersion?: string;
 	/** Epoch ms when the transport closes this connection and reconnects with a
 	 *  new credential, whether or not the server sent GoAway. Must be finite and,
@@ -891,7 +892,7 @@ export class GeminiLiveTransport implements LLMTransport {
 		this.keepaliveIntervalMs = keepaliveMs;
 		this.credentialProvider = config.credentialProvider;
 		// With a provider there is no client until a connect has its credential.
-		this.ai = this.credentialProvider ? null : new GoogleGenAI({ apiKey: config.apiKey });
+		this.ai = this.credentialProvider ? null : geminiApiKeyClient(config.apiKey);
 		this.config = config;
 		this.callbacks = callbacks;
 
@@ -1101,7 +1102,7 @@ export class GeminiLiveTransport implements LLMTransport {
 		}
 		this.pendingSetup = pending;
 		this.lifecycle.beginAttempt(gen, handleSupplied);
-		// @google/genai 2.x resolves live.connect only after setupComplete, and hands setupComplete (and
+		// @google/genai 2.x and later resolve live.connect only after setupComplete, and hand setupComplete (and
 		// anything before it) to onmessage before it returns the session. Handled then, setupComplete's
 		// observers (session ready: the greeting, a reconnect's history replay) would send on a
 		// connection this transport does not hold yet, and those sends were dropped. Messages wait until
@@ -1156,6 +1157,8 @@ export class GeminiLiveTransport implements LLMTransport {
 
 		let dialSession: Session | undefined;
 		try {
+			// Since 3.0 the SDK also rejects `dial` when the socket errors or closes before
+			// setupComplete; whichever settles first, the catch below reports the failure.
 			dialSession = await Promise.race([dial, timeout, closedBeforeSetup]);
 			if (gen !== this.dialGen) {
 				// Superseded while dialing (abortIncumbent() or a newer dial): never
@@ -1283,7 +1286,7 @@ export class GeminiLiveTransport implements LLMTransport {
 			apiKey: credential.apiKey,
 			vertexai: false,
 			enterprise: false,
-			...(credential.apiVersion ? { httpOptions: { apiVersion: credential.apiVersion } } : {}),
+			httpOptions: { apiVersion: credential.apiVersion ?? GEMINI_DEVELOPER_API_VERSION },
 		});
 		// A structurally identical copy of the frozen setup: the SDK writes
 		// `config.tools` during connect, which a frozen object would refuse.
@@ -2061,7 +2064,7 @@ export class GeminiLiveTransport implements LLMTransport {
 	private applyTransportConfig(config: LLMTransportConfig): void {
 		// A credential provider authenticates each connect: no static key replaces it.
 		if (config.auth.type === 'api_key' && !this.credentialProvider) {
-			this.ai = new GoogleGenAI({ apiKey: config.auth.apiKey });
+			this.ai = geminiApiKeyClient(config.auth.apiKey);
 		}
 		if (config.model !== undefined) {
 			this.config.model = config.model;

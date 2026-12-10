@@ -3746,6 +3746,39 @@ describe('GeminiLiveTransport', () => {
 			expect(config.sessionResumption).toBeUndefined();
 		});
 	});
+
+	describe('a live.connect that rejects before setupComplete (@google/genai 3.x)', () => {
+		it('fails connect() with the SDK error at once, without waiting for the deadline', async () => {
+			// An error event the SDK reports by rejecting connect, with no close: before 3.x
+			// nothing settled the dial until the connect deadline.
+			vi.mocked(GoogleGenAI).mockImplementationOnce(
+				() =>
+					({
+						live: {
+							connect: vi.fn(async (params: Record<string, unknown>) => {
+								const cbs = params.callbacks as Record<string, (...args: unknown[]) => void>;
+								cbs.onopen?.();
+								cbs.onerror?.({ message: 'socket hang up' });
+								throw new Error('Live connection failed before setup completed: socket hang up');
+							}),
+						},
+					}) as unknown as GoogleGenAI,
+			);
+			const transport = new GeminiLiveTransport(
+				{ apiKey: 'test-key', connectTimeoutMs: 60_000 },
+				{},
+			);
+			const onError = vi.fn();
+			transport.onError = onError;
+			await expect(transport.connect()).rejects.toThrow(
+				'Live connection failed before setup completed: socket hang up',
+			);
+			expect(onError).toHaveBeenCalledWith(
+				expect.objectContaining({ recoverable: true, error: expect.any(Error) }),
+			);
+			expect(transport.isConnected).toBe(false);
+		});
+	});
 });
 
 describe('resolveGeminiRealtimeInputConfig', () => {

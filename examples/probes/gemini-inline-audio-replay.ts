@@ -78,7 +78,8 @@ function freshObs(): TurnObservation {
 }
 
 async function main() {
-	const ai = new GoogleGenAI({ apiKey: API_KEY });
+	// Live is served on v1beta; @google/genai defaults to v1 since 3.0.
+	const ai = new GoogleGenAI({ apiKey: API_KEY, httpOptions: { apiVersion: 'v1beta' } });
 	let obs = freshObs();
 	const audioChunks: Buffer[] = [];
 	let captureAudio = false;
