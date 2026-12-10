@@ -20,6 +20,11 @@ Numbers in parentheses are pull requests.
   Live or Gemini 4 Live connection declares it as initial history
   (`historyConfig`) and sends it before the session reports ready. Other models
   replay as before. ([#75])
+- `gemini-4-live`, and model ids that extend it, take the `gemini-3.8-live` path
+  in the transport's model checks: functions are declared `BLOCKING` unless the
+  tool or the session sets a behavior, text mode reads the reply from output
+  transcription (the model is native audio), and content that asks for a reply
+  goes as realtime text. ([#76])
 
 ### Fixed
 
@@ -136,3 +141,4 @@ Numbers in parentheses are pull requests.
 [#72]: https://github.com/randombet/bodhi_realtime_agent/pull/72
 [#73]: https://github.com/randombet/bodhi_realtime_agent/pull/73
 [#75]: https://github.com/randombet/bodhi_realtime_agent/pull/75
+[#76]: https://github.com/randombet/bodhi_realtime_agent/pull/76

@@ -211,7 +211,8 @@ const NON_BLOCKING_ONLY_LIVE_MODEL = /-extended-thinking(?:-|$)/i;
  *  nor the transport declares one. Only gemini-3.8 Live and gemini-4-live do: 3.8
  *  Live was measured to run an undeclared call asynchronously, and Google
  *  documents the same NON_BLOCKING default for 4 Live at its default MINIMAL
- *  thinking level. A NON_BLOCKING-only variant ({@link NON_BLOCKING_ONLY_LIVE_MODEL})
+ *  thinking level (https://aistudio.google.com/docs/live-api/capabilities.md, row
+ *  "Asynchronous function calling"). A NON_BLOCKING-only variant ({@link NON_BLOCKING_ONLY_LIVE_MODEL})
  *  gets none: its server default can only be NON_BLOCKING, and declaring that
  *  instead would put `scheduling` on its function responses, which it refuses.
  *  Every other model — gemini-3.1-flash-live-preview, the 2.5 native-audio models

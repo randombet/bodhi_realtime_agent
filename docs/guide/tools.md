@@ -10,8 +10,10 @@ Tools are callable functions exposed to the live model.
 On `gemini-3.8-live` — the default Live model — and on `gemini-4-live`, every
 function is declared `BLOCKING` unless the tool sets `behavior` or the session
 sets `functionBehavior`. Those models would otherwise run an undeclared call
-`NON_BLOCKING` (4 Live at its default `MINIMAL` thinking level) and end their
-turn before the result exists. Other Live models,
+`NON_BLOCKING` (4 Live at its default `MINIMAL` thinking level, per Google's
+[Live API model comparison](https://aistudio.google.com/docs/live-api/capabilities.md),
+row "Asynchronous function calling") and end their turn before the result
+exists. Other Live models,
 including `gemini-3.1-flash-live-preview` and the 2.5 native-audio models, are
 sent no `behavior` and keep the server default they were measured with. Set
 `'NON_BLOCKING'` to opt into asynchronous calls, or `'BLOCKING'` to ask for it
