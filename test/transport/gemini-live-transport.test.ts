@@ -1,5 +1,5 @@
 import { type FunctionResponse, GoogleGenAI } from '@google/genai';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { ValidationError } from '../../src/core/errors.js';
 import {
@@ -7,6 +7,7 @@ import {
 	DEFAULT_GEMINI_LIVE_MODEL,
 	DEFAULT_GEMINI_REALTIME_INPUT_CONFIG,
 	GeminiLiveTransport,
+	type GeminiTransportConfig,
 	type LiveUsageMetadata,
 	declaresReplayedHistory,
 	defaultsToBlockingBehavior,
@@ -397,150 +398,210 @@ describe('GeminiLiveTransport', () => {
 			warn.mockRestore();
 		});
 
-		// The behavior map connect() builds is what sendToolResult reads to decide on scheduling,
-		// so it must hold the filtered behavior, not only the declarations.
-		type LiveBehaviors = {
-			byTool: Map<string, FunctionBehavior | undefined>;
-			fallback?: FunctionBehavior;
-		};
-		const behaviorMapOf = (transport: GeminiLiveTransport) =>
-			(transport as unknown as { liveBehaviors: LiveBehaviors }).liveBehaviors;
-		const behaviorTools = (): ToolDefinition[] => [
-			createTestTool(),
-			{ ...createTestTool(), name: 'restart', behavior: 'BLOCKING' },
-			{ ...createTestTool(), name: 'lookup', behavior: 'NON_BLOCKING' },
-		];
-		const quietWarn = () => vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-		it('builds the behavior map without BLOCKING on a NON_BLOCKING-only variant', async () => {
-			const warn = quietWarn();
-			const transport = new GeminiLiveTransport(
-				{
-					apiKey: 'test-key',
-					model: 'gemini-3.8-live-extended-thinking',
-					tools: behaviorTools(),
-					functionBehavior: 'BLOCKING',
-				},
-				{},
-			);
-			await transport.connect();
-			const map = behaviorMapOf(transport);
-			expect([...map.byTool.entries()]).toEqual([
-				['search', undefined],
-				['restart', undefined],
-				['lookup', 'NON_BLOCKING'],
-			]);
-			expect(map.fallback).toBeUndefined();
-			warn.mockRestore();
-		});
-
-		it('keeps BLOCKING in the behavior map on 3.8 Live, and schedules only the NON_BLOCKING tool', async () => {
-			const transport = new GeminiLiveTransport(
-				{
-					apiKey: 'test-key',
-					model: 'gemini-3.8-live',
-					tools: behaviorTools(),
-					functionBehavior: 'BLOCKING',
-				},
-				{},
-			);
-			await transport.connect();
-			const map = behaviorMapOf(transport);
-			expect([...map.byTool.entries()]).toEqual([
-				['search', undefined],
-				['restart', 'BLOCKING'],
-				['lookup', 'NON_BLOCKING'],
-			]);
-			expect(map.fallback).toBe('BLOCKING');
-			const schedulingFor = (name: string) => {
-				transport.sendToolResult({ id: `fc_${name}`, name, result: {}, scheduling: 'when_idle' });
-				const [call] = mockSession.sendToolResponse.mock.calls.at(-1) as [
-					{ functionResponses: Array<Record<string, unknown>> },
-				];
-				return call.functionResponses[0]?.scheduling;
+		// Extended Thinking's BLOCKING filter and its warning, end to end: checked on the wire
+		// (setup declarations, tool responses), and in the behavior map only where nothing shows it.
+		describe('behavior filtering and the dropped-BLOCKING warning', () => {
+			let warn: MockInstance<typeof console.warn>;
+			const opened: GeminiLiveTransport[] = [];
+			const open = (config: GeminiTransportConfig): GeminiLiveTransport => {
+				const transport = new GeminiLiveTransport(config, {});
+				opened.push(transport);
+				return transport;
 			};
-			expect(schedulingFor('search')).toBeUndefined();
-			expect(schedulingFor('restart')).toBeUndefined();
-			expect(schedulingFor('lookup')).toBe('WHEN_IDLE');
-		});
+			beforeEach(() => {
+				warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			});
+			// Runs after a failed assertion too, so no spy or keepalive timer outlives its test.
+			afterEach(async () => {
+				try {
+					await Promise.all(opened.splice(0).map((transport) => transport.disconnect()));
+				} finally {
+					warn.mockRestore();
+				}
+			});
 
-		const blockingWarnings = (warn: ReturnType<typeof quietWarn>) =>
-			warn.mock.calls.map(([m]) => String(m)).filter((m) => m.includes('ignoring BLOCKING'));
-		const switchModel = async (transport: GeminiLiveTransport, model: string) => {
-			await transport.disconnect();
-			await transport.connect({ auth: { type: 'api_key', apiKey: 'test-key' }, model });
-		};
-
-		it('warns again for a new model, after a model with nothing to drop, and not on a reconnect', async () => {
-			const warn = quietWarn();
-			const blocking: ToolDefinition = {
-				...createTestTool(),
-				name: 'restart',
-				behavior: 'BLOCKING',
-			};
-			const transport = new GeminiLiveTransport(
-				{ apiKey: 'test-key', model: 'gemini-3.8-live', tools: [blocking] },
-				{},
-			);
-			await transport.connect();
-			expect(blockingWarnings(warn)).toHaveLength(0);
-
-			await switchModel(transport, 'gemini-3.8-live-extended-thinking');
-			expect(blockingWarnings(warn)).toHaveLength(1);
-			expect(blockingWarnings(warn)[0]).toContain('gemini-3.8-live-extended-thinking supports');
-			expect(behaviorMapOf(transport).byTool.get('restart')).toBeUndefined();
-			await transport.reconnect();
-			expect(blockingWarnings(warn)).toHaveLength(1);
-
-			await switchModel(transport, 'gemini-3.8-live');
-			expect(blockingWarnings(warn)).toHaveLength(1);
-			expect(behaviorMapOf(transport).byTool.get('restart')).toBe('BLOCKING');
-
-			await switchModel(transport, 'gemini-3.8-live-extended-thinking');
-			expect(blockingWarnings(warn)).toHaveLength(2);
-
-			await switchModel(transport, 'gemini-3.8-live-extended-thinking-preview-01');
-			expect(blockingWarnings(warn)).toHaveLength(3);
-			expect(blockingWarnings(warn)[2]).toContain(
-				'gemini-3.8-live-extended-thinking-preview-01 supports',
-			);
-			warn.mockRestore();
-		});
-
-		it('warns again when a transfer returns after dropping nothing, or drops something new', async () => {
-			const warn = quietWarn();
+			const ET = 'gemini-3.8-live-extended-thinking';
 			const tool = (name: string, behavior?: FunctionBehavior): ToolDefinition => ({
 				...createTestTool(),
 				name,
 				...(behavior && { behavior }),
 			});
-			const transport = new GeminiLiveTransport(
-				{
+			const behaviorTools = (): ToolDefinition[] => [
+				tool('search'),
+				tool('restart', 'BLOCKING'),
+				tool('lookup', 'NON_BLOCKING'),
+			];
+			/** Each declaration's behavior on the last dial, by tool name. */
+			const declaredBehaviors = () => {
+				const config = capturedConnectConfig.config as {
+					tools: Array<{ functionDeclarations: Array<Record<string, unknown>> }>;
+				};
+				return new Map(config.tools[0].functionDeclarations.map((d) => [d.name, d.behavior]));
+			};
+			type LiveBehaviors = {
+				byTool: Map<string, FunctionBehavior | undefined>;
+				fallback?: FunctionBehavior;
+			};
+			const behaviorMapOf = (transport: GeminiLiveTransport) =>
+				(transport as unknown as { liveBehaviors: LiveBehaviors }).liveBehaviors;
+			const blockingWarnings = () =>
+				warn.mock.calls.map(([m]) => String(m)).filter((m) => m.includes('ignoring BLOCKING'));
+			/** The one response a send since `before` produced; fails when none was sent. */
+			const newResponse = (before: number, name: string): Record<string, unknown> => {
+				const calls = mockSession.sendToolResponse.mock.calls;
+				expect(calls).toHaveLength(before + 1);
+				const [call] = calls[before] as [{ functionResponses: Array<Record<string, unknown>> }];
+				expect(call.functionResponses).toHaveLength(1);
+				expect(call.functionResponses[0]).toHaveProperty('name', name);
+				return call.functionResponses[0] as Record<string, unknown>;
+			};
+			const schedulingFor = (transport: GeminiLiveTransport, name: string) => {
+				const before = mockSession.sendToolResponse.mock.calls.length;
+				transport.sendToolResult({ id: `fc_${name}`, name, result: {}, scheduling: 'when_idle' });
+				return newResponse(before, name).scheduling;
+			};
+			const legacySchedulingFor = (transport: GeminiLiveTransport, name: string) => {
+				const before = mockSession.sendToolResponse.mock.calls.length;
+				const response: FunctionResponse = {
+					id: `fc_${name}`,
+					name,
+					response: {},
+					scheduling: 'WHEN_IDLE' as FunctionResponse['scheduling'],
+				};
+				transport.sendToolResponse([response]);
+				return newResponse(before, name).scheduling;
+			};
+			const switchModel = async (transport: GeminiLiveTransport, model: string) => {
+				await transport.disconnect();
+				await transport.connect({ auth: { type: 'api_key', apiKey: 'test-key' }, model });
+			};
+
+			it('on Extended Thinking, sends no BLOCKING and no scheduling, and keeps no BLOCKING in the map', async () => {
+				const transport = open({
 					apiKey: 'test-key',
-					model: 'gemini-3.8-live-extended-thinking',
-					tools: [tool('restart', 'BLOCKING')],
-				},
-				{},
-			);
-			await transport.connect();
-			expect(blockingWarnings(warn)).toEqual([expect.stringContaining('on tool "restart".')]);
-
-			await transport.transferSession({ tools: [tool('restart', 'NON_BLOCKING')] });
-			expect(blockingWarnings(warn)).toHaveLength(1);
-
-			await transport.transferSession({ tools: [tool('restart', 'BLOCKING')] });
-			expect(blockingWarnings(warn)).toHaveLength(2);
-			expect(blockingWarnings(warn)[1]).toContain('on tool "restart".');
-
-			await transport.transferSession({
-				tools: [tool('restart', 'BLOCKING'), tool('reboot', 'BLOCKING')],
+					model: ET,
+					tools: behaviorTools(),
+					functionBehavior: 'BLOCKING',
+				});
+				await transport.connect();
+				expect(declaredBehaviors()).toEqual(
+					new Map([
+						['search', undefined],
+						['restart', undefined],
+						['lookup', 'NON_BLOCKING'],
+					]),
+				);
+				// No scheduling ever reaches this model, so the map has no wire effect: read it.
+				const map = behaviorMapOf(transport);
+				expect(map.byTool).toEqual(
+					new Map([
+						['search', undefined],
+						['restart', undefined],
+						['lookup', 'NON_BLOCKING'],
+					]),
+				);
+				expect(map.fallback).toBeUndefined();
+				expect(schedulingFor(transport, 'lookup')).toBeUndefined();
+				// The legacy path does not read the map; it strips by model.
+				expect(legacySchedulingFor(transport, 'restart')).toBeUndefined();
+				expect(blockingWarnings()).toEqual([
+					expect.stringContaining('on functionBehavior, tool "restart".'),
+				]);
 			});
-			expect(blockingWarnings(warn)).toHaveLength(3);
-			expect(blockingWarnings(warn)[2]).toContain('on tool "restart", tool "reboot".');
 
-			await transport.transferSession({ instructions: 'Next agent' });
-			expect(blockingWarnings(warn)).toHaveLength(3);
-			warn.mockRestore();
+			it('on 3.8 Live, keeps BLOCKING on the wire and schedules only the NON_BLOCKING tool', async () => {
+				const transport = open({
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live',
+					tools: behaviorTools(),
+					functionBehavior: 'BLOCKING',
+				});
+				await transport.connect();
+				expect(declaredBehaviors()).toEqual(
+					new Map([
+						['search', 'BLOCKING'],
+						['restart', 'BLOCKING'],
+						['lookup', 'NON_BLOCKING'],
+					]),
+				);
+				expect(schedulingFor(transport, 'search')).toBeUndefined();
+				expect(schedulingFor(transport, 'restart')).toBeUndefined();
+				expect(schedulingFor(transport, 'lookup')).toBe('WHEN_IDLE');
+				expect(legacySchedulingFor(transport, 'restart')).toBe('WHEN_IDLE');
+				expect(blockingWarnings()).toEqual([]);
+			});
+
+			// A transfer cannot change the model (SessionUpdate has no model), so switches reconnect.
+			it('warns again for a new model, after a model with nothing to drop, and not on a reconnect', async () => {
+				const transport = open({
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live',
+					tools: [tool('restart', 'BLOCKING')],
+				});
+				await transport.connect();
+				expect(blockingWarnings()).toHaveLength(0);
+				expect(declaredBehaviors().get('restart')).toBe('BLOCKING');
+
+				await switchModel(transport, ET);
+				expect(blockingWarnings()).toHaveLength(1);
+				expect(blockingWarnings()[0]).toContain(`${ET} supports`);
+				expect(declaredBehaviors().get('restart')).toBeUndefined();
+				await transport.reconnect();
+				expect(blockingWarnings()).toHaveLength(1);
+
+				await switchModel(transport, 'gemini-3.8-live');
+				expect(blockingWarnings()).toHaveLength(1);
+				expect(declaredBehaviors().get('restart')).toBe('BLOCKING');
+
+				await switchModel(transport, ET);
+				expect(blockingWarnings()).toHaveLength(2);
+
+				await switchModel(transport, `${ET}-preview-01`);
+				expect(blockingWarnings()).toHaveLength(3);
+				expect(blockingWarnings()[2]).toContain(`${ET}-preview-01 supports`);
+			});
+
+			it('warns again when a transfer returns after dropping nothing, or drops something new', async () => {
+				const transport = open({
+					apiKey: 'test-key',
+					model: ET,
+					tools: [tool('restart', 'BLOCKING')],
+				});
+				await transport.connect();
+				expect(blockingWarnings()).toEqual([expect.stringContaining('on tool "restart".')]);
+
+				await transport.transferSession({ tools: [tool('restart', 'NON_BLOCKING')] });
+				expect(blockingWarnings()).toHaveLength(1);
+				expect(declaredBehaviors().get('restart')).toBe('NON_BLOCKING');
+
+				await transport.transferSession({ tools: [tool('restart', 'BLOCKING')] });
+				expect(blockingWarnings()).toHaveLength(2);
+				expect(blockingWarnings()[1]).toContain('on tool "restart".');
+				expect(declaredBehaviors().get('restart')).toBeUndefined();
+
+				await transport.transferSession({
+					tools: [tool('restart', 'BLOCKING'), tool('reboot', 'BLOCKING')],
+				});
+				expect(blockingWarnings()).toHaveLength(3);
+				expect(blockingWarnings()[2]).toContain('on tool "restart", tool "reboot".');
+
+				await transport.transferSession({ instructions: 'Next agent' });
+				expect(blockingWarnings()).toHaveLength(3);
+			});
+
+			it('warns again when a transfer swaps the dropped tool for another', async () => {
+				const transport = open({
+					apiKey: 'test-key',
+					model: ET,
+					tools: [tool('restart', 'BLOCKING')],
+				});
+				await transport.connect();
+				expect(blockingWarnings()).toEqual([expect.stringContaining('on tool "restart".')]);
+
+				await transport.transferSession({ tools: [tool('reboot', 'BLOCKING')] });
+				expect(blockingWarnings()).toHaveLength(2);
+				expect(blockingWarnings()[1]).toContain('on tool "reboot".');
+			});
 		});
 
 		it('still writes an explicit transport functionBehavior on an unmeasured model', async () => {
