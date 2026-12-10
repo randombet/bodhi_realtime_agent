@@ -19,13 +19,14 @@ import { readFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
-import { GoogleGenAI } from '@google/genai';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { VoiceSession } from '../../src/index.js';
 import { speechSpeed } from '../../src/behaviors/presets.js';
 import { GeminiBatchSTTProvider } from '../../src/transport/gemini-batch-stt-provider.js';
 import type { MainAgent, SubagentConfig, ToolDefinition } from '../../src/index.js';
+import { geminiApiKeyClient } from '../../src/transport/gemini-api-client.js';
+import { VIDEO_NEEDS_VERTEX, geminiVideoClient } from '../lib/gemini-media.js';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -80,7 +81,7 @@ const imageSubagent: SubagentConfig = {
 			}),
 			execute: async ({ prompt }) => {
 				console.log(`${ts()} [Subagent] create_image: ${prompt}`);
-				const ai = new GoogleGenAI({ apiKey: API_KEY });
+				const ai = geminiApiKeyClient(API_KEY);
 				const response = await ai.models.generateContent({
 					model: 'gemini-2.5-flash-image',
 					contents: prompt,
@@ -143,7 +144,11 @@ const videoSubagent: SubagentConfig = {
 			}),
 			execute: async ({ prompt }) => {
 				console.log(`${ts()} [Subagent] create_video: ${prompt}`);
-				const ai = new GoogleGenAI({ apiKey: API_KEY });
+				const ai = geminiVideoClient(API_KEY);
+				if (!ai) {
+					console.log(`${ts()} [Subagent] ${VIDEO_NEEDS_VERTEX}`);
+					return { status: 'unavailable', description: VIDEO_NEEDS_VERTEX };
+				}
 
 				// Start video generation (long-running operation)
 				let operation = await ai.models.generateVideos({
@@ -164,14 +169,15 @@ const videoSubagent: SubagentConfig = {
 				}
 
 				const video = operation.response?.generatedVideos?.[0]?.video;
-				if (!video?.uri) {
+				if (!video?.uri && !video?.videoBytes) {
 					console.log(`${ts()} [Subagent] No video returned for: ${prompt}`);
 					return { status: 'no_video', description: `No video was returned for: ${prompt}` };
 				}
 
 				// Download to temp file, read as base64
 				const tmpPath = join(tmpdir(), `bodhi-video-${Date.now()}.mp4`);
-				await ai.files.download({ file: video, downloadPath: tmpPath });
+				// Passed as a GeneratedVideo, so Vertex AI's inline bytes (no uri) download too.
+				await ai.files.download({ file: { video }, downloadPath: tmpPath });
 				const videoBytes = await readFile(tmpPath);
 				const base64 = videoBytes.toString('base64');
 				await unlink(tmpPath).catch(() => {});
