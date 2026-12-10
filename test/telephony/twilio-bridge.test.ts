@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mockCallCreate = vi.fn();
 const mockCallUpdate = vi.fn();
 vi.mock('twilio', () => ({
-	default: vi.fn().mockImplementation(() => ({
+	default: vi.fn(() => ({
 		calls: Object.assign(mockCallCreate, {
 			create: mockCallCreate,
 		}),
@@ -13,7 +13,7 @@ vi.mock('twilio', () => ({
 
 // Mock webhook server
 vi.mock('../../src/telephony/twilio-webhook-server.js', () => ({
-	TwilioWebhookServer: vi.fn().mockImplementation((config: Record<string, unknown>) => ({
+	TwilioWebhookServer: vi.fn((config: Record<string, unknown>) => ({
 		start: vi.fn(async () => {}),
 		stop: vi.fn(async () => {}),
 		sendMedia: vi.fn(),

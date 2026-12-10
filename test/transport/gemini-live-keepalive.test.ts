@@ -59,7 +59,7 @@ const sockets: FakeLiveSocket[] = [];
 let dialPlans: DialPlan[] = [];
 
 vi.mock('@google/genai', () => ({
-	GoogleGenAI: vi.fn().mockImplementation(() => ({
+	GoogleGenAI: vi.fn(() => ({
 		live: {
 			connect: vi.fn(async (params: { callbacks: LiveCallbacks }) => {
 				const plan = dialPlans.shift() ?? { kind: 'ok', setupDelayMs: 1 };

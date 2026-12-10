@@ -6,7 +6,7 @@ import type { MainAgent } from '../../src/types/agent.js';
 vi.mock('@google/genai', () => {
 	let messageHandler: ((msg: unknown) => void) | null = null;
 	return {
-		GoogleGenAI: vi.fn().mockImplementation(() => ({
+		GoogleGenAI: vi.fn(() => ({
 			live: {
 				connect: vi.fn(async (params: Record<string, unknown>) => {
 					const cbs = params.callbacks as Record<string, (...args: unknown[]) => void>;
