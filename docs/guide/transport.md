@@ -52,6 +52,19 @@ or on the `GeminiLiveTransport` you construct; `0` disables it.
 new GeminiLiveTransport({ apiKey, keepaliveIntervalMs: 30_000 }, {});
 ```
 
+### API version (Gemini)
+
+The Gemini Developer API serves Live only on `v1beta`, while `@google/genai`
+3.x defaults to `v1`. So every Developer API client the library builds names
+`v1beta` in code: the Live transport's static-key client and
+`GeminiBatchSTTProvider`'s. A version set in code takes precedence over the
+SDK's `GOOGLE_GENAI_API_VERSION` environment variable, so these clients ignore
+it. A `credentialProvider` credential can name its own `apiVersion` (`v1alpha`
+for an ephemeral token) and gets `v1beta` when it names none. A static-key
+client that `GOOGLE_GENAI_USE_VERTEXAI` or `GOOGLE_GENAI_USE_ENTERPRISE` routes
+to Vertex AI names no version, so it keeps the SDK's Vertex default (`v1beta1`),
+or `GOOGLE_GENAI_API_VERSION` when that is set.
+
 ### STT/TTS
 
 - Built-in transcription is supported via transport/provider capabilities.

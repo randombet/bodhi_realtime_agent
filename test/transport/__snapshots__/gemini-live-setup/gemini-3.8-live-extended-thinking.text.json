@@ -1,0 +1,42 @@
+{
+	"setup": {
+		"model": "models/gemini-3.8-live-extended-thinking",
+		"generationConfig": {
+			"responseModalities": [
+				"AUDIO"
+			]
+		},
+		"systemInstruction": {
+			"parts": [
+				{
+					"text": "You are a helpful assistant."
+				}
+			],
+			"role": "user"
+		},
+		"tools": [
+			{
+				"functionDeclarations": [
+					{
+						"name": "lookup_order",
+						"description": "Look up an order by its number",
+						"parameters": {
+							"type": "OBJECT",
+							"properties": {
+								"orderNumber": {
+									"type": "STRING"
+								}
+							},
+							"required": [
+								"orderNumber"
+							]
+						}
+					}
+				]
+			}
+		],
+		"sessionResumption": {},
+		"inputAudioTranscription": {},
+		"outputAudioTranscription": {}
+	}
+}

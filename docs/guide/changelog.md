@@ -3,6 +3,30 @@
 User-visible changes in each release of `bodhi-realtime-agent`, newest first.
 Numbers in parentheses are pull requests.
 
+## Unreleased
+
+### Changed
+
+- The `@google/genai` dependency moves from `^2.30.0` to `^3.9.0`, a major
+  version of the SDK. **A host that passes `GeminiLiveSetup.config` to its own
+  `@google/genai` calls**, for example as the `liveConnectConstraints` of an
+  ephemeral token, **needs `@google/genai` 3.3 or later**: the type is the
+  SDK's `LiveConnectConfig`, and since 3.3 its `ThinkingLevel` includes `XHIGH`,
+  so an older SDK's type no longer accepts it and the host stops compiling.
+  The Gemini Developer API clients the package builds name `v1beta`, where Live
+  is served (3.x defaults to `v1`); a client the SDK's environment routes to
+  Vertex AI keeps Vertex's own default. ([#75])
+- A reconnect or transfer that replays the conversation into a fresh Gemini 3.x
+  Live or Gemini 4 Live connection declares it as initial history
+  (`historyConfig`) and sends it before the session reports ready. Other models
+  replay as before. ([#75])
+
+### Fixed
+
+- Tools on `gemini-3.8-live-extended-thinking` are no longer declared
+  `behavior: BLOCKING`, which that model refuses at setup. They carry no
+  behavior, so they run NON_BLOCKING, the only mode it supports. ([#75])
+
 ## 0.5.0
 
 ### Changed
@@ -111,3 +135,4 @@ Numbers in parentheses are pull requests.
 [#71]: https://github.com/randombet/bodhi_realtime_agent/pull/71
 [#72]: https://github.com/randombet/bodhi_realtime_agent/pull/72
 [#73]: https://github.com/randombet/bodhi_realtime_agent/pull/73
+[#75]: https://github.com/randombet/bodhi_realtime_agent/pull/75

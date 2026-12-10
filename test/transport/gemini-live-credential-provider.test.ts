@@ -228,13 +228,14 @@ describe('GeminiLiveTransport credentialProvider', () => {
 		expect(transport.isConnected).toBe(true);
 	});
 
-	it('omits httpOptions when the credential names no API version', async () => {
+	it('dials v1beta when the credential names no API version', async () => {
 		const { provider } = tokenProvider({ apiVersion: undefined });
 		await providerTransport(provider).connect();
 		expect(sdk.clientOptions[0]).toEqual({
 			apiKey: 'auth_tokens/t1',
 			vertexai: false,
 			enterprise: false,
+			httpOptions: { apiVersion: 'v1beta' },
 		});
 	});
 
@@ -1395,15 +1396,17 @@ describe('GeminiLiveTransport without a credentialProvider', () => {
 		sdk.mode = 'auto';
 	});
 
+	const STATIC_KEY_CLIENT = { apiKey: 'static-key', httpOptions: { apiVersion: 'v1beta' } };
+
 	it('builds its one static-key client in the constructor and dials the config it built', async () => {
 		const transport = new GeminiLiveTransport({ apiKey: 'static-key' }, {});
-		expect(sdk.clientOptions).toEqual([{ apiKey: 'static-key' }]);
+		expect(sdk.clientOptions).toEqual([STATIC_KEY_CLIENT]);
 		const events = recordLifecycle(transport);
 		await transport.connect();
 		await transport.reconnect();
 		await transport.disconnect();
 
-		expect(sdk.clientOptions).toEqual([{ apiKey: 'static-key' }]);
+		expect(sdk.clientOptions).toEqual([STATIC_KEY_CLIENT]);
 		expect(Object.isFrozen(lastDial().params.config)).toBe(false);
 		for (const event of events) {
 			expect(Object.hasOwn(event, 'meta')).toBe(false);
@@ -1422,8 +1425,9 @@ describe('GeminiLiveTransport without a credentialProvider', () => {
 	it('rebuilds its client from a static key in connect(config), as before', async () => {
 		const transport = new GeminiLiveTransport({ apiKey: 'static-key' }, {});
 		await transport.connect({ auth: { type: 'api_key', apiKey: 'other-key' }, model: 'm-live' });
-		expect(sdk.clientOptions).toEqual([{ apiKey: 'static-key' }, { apiKey: 'other-key' }]);
-		expect(lastDial().clientOptions).toEqual({ apiKey: 'other-key' });
+		const otherKeyClient = { apiKey: 'other-key', httpOptions: { apiVersion: 'v1beta' } };
+		expect(sdk.clientOptions).toEqual([STATIC_KEY_CLIENT, otherKeyClient]);
+		expect(lastDial().clientOptions).toEqual(otherKeyClient);
 	});
 
 	it('reports a close before setupComplete without a failure', async () => {

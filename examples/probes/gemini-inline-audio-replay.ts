@@ -22,8 +22,9 @@
  */
 
 import 'dotenv/config';
-import { GoogleGenAI, type LiveServerMessage, Modality } from '@google/genai';
+import { type LiveServerMessage, Modality } from '@google/genai';
 import { resamplePcm } from '../../src/audio/resample.js';
+import { geminiApiKeyClient } from '../../src/transport/gemini-api-client.js';
 import { DEFAULT_GEMINI_LIVE_MODEL } from '../../src/transport/gemini-live-transport.js';
 
 const API_KEY = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY ?? '';
@@ -78,7 +79,8 @@ function freshObs(): TurnObservation {
 }
 
 async function main() {
-	const ai = new GoogleGenAI({ apiKey: API_KEY });
+	// The library's static-key client: Live's v1beta on the Developer API, Vertex's own version there.
+	const ai = geminiApiKeyClient(API_KEY);
 	let obs = freshObs();
 	const audioChunks: Buffer[] = [];
 	let captureAudio = false;

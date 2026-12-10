@@ -8,6 +8,7 @@ import {
 	DEFAULT_GEMINI_REALTIME_INPUT_CONFIG,
 	GeminiLiveTransport,
 	type LiveUsageMetadata,
+	declaresReplayedHistory,
 	defaultsToBlockingBehavior,
 	resolveGeminiRealtimeInputConfig,
 } from '../../src/transport/gemini-live-transport.js';
@@ -16,6 +17,7 @@ import type {
 	ContentTurn,
 	LLMTransport,
 	RealtimeLLMUsageEvent,
+	ReplayItem,
 } from '../../src/types/transport.js';
 
 // Mock @google/genai
@@ -259,6 +261,51 @@ describe('GeminiLiveTransport', () => {
 				expect(await declarationOf(model)).not.toHaveProperty('behavior');
 			},
 		);
+
+		// Extended Thinking runs functions NON_BLOCKING only: a BLOCKING declaration closes its
+		// setup (1007), and a NON_BLOCKING one would put scheduling on its responses, refused too.
+		it.each(['gemini-3.8-live-extended-thinking', 'gemini-3.8-live-extended-thinking-preview-01'])(
+			'sends no behavior on a NON_BLOCKING-only 3.8 variant (%s)',
+			async (model) => {
+				expect(defaultsToBlockingBehavior(model)).toBe(false);
+				expect(await declarationOf(model)).not.toHaveProperty('behavior');
+			},
+		);
+
+		it('sends no scheduling on a NON_BLOCKING-only 3.8 variant whose tool sets no behavior', async () => {
+			const transport = new GeminiLiveTransport(
+				{
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live-extended-thinking',
+					tools: [createTestTool()],
+				},
+				{},
+			);
+			await transport.connect();
+			transport.sendToolResult({ id: 'fc_1', name: 'search', result: {}, scheduling: 'when_idle' });
+			const [call] = mockSession.sendToolResponse.mock.calls.at(-1) as [
+				{ functionResponses: Array<Record<string, unknown>> },
+			];
+			expect(call.functionResponses[0]).not.toHaveProperty('scheduling');
+		});
+
+		it('sends no scheduling on a NON_BLOCKING-only 3.8 variant even for a NON_BLOCKING tool', async () => {
+			const transport = new GeminiLiveTransport(
+				{
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live-extended-thinking',
+					tools: [createTestTool()],
+					functionBehavior: 'NON_BLOCKING',
+				},
+				{},
+			);
+			await transport.connect();
+			transport.sendToolResult({ id: 'fc_1', name: 'search', result: {}, scheduling: 'silent' });
+			const [call] = mockSession.sendToolResponse.mock.calls.at(-1) as [
+				{ functionResponses: Array<Record<string, unknown>> },
+			];
+			expect(call.functionResponses[0]).not.toHaveProperty('scheduling');
+		});
 
 		it('still writes an explicit transport functionBehavior on an unmeasured model', async () => {
 			const transport = new GeminiLiveTransport(
@@ -3091,13 +3138,14 @@ describe('GeminiLiveTransport', () => {
 			// Should have reconnected (close + connect)
 			expect(mockSession.close).toHaveBeenCalled();
 
-			// Should have replayed the conversation history
+			// Should have replayed the conversation history, as the new connection's
+			// initial history (its setup declared historyConfig)
 			expect(mockSession.sendClientContent).toHaveBeenCalledWith({
 				turns: [
 					{ role: 'user', parts: [{ text: 'hello' }] },
 					{ role: 'model', parts: [{ text: 'hi' }] },
 				],
-				turnComplete: false,
+				turnComplete: true,
 			});
 		});
 
@@ -3127,7 +3175,7 @@ describe('GeminiLiveTransport', () => {
 						parts: [{ text: '[Previous tool result for ask_openclaw: "sent"]' }],
 					},
 				],
-				turnComplete: false,
+				turnComplete: true,
 			});
 
 			const replayPayload = mockSession.sendClientContent.mock.calls[0][0];
@@ -3135,7 +3183,7 @@ describe('GeminiLiveTransport', () => {
 			expect(JSON.stringify(replayPayload)).not.toContain('functionResponse');
 		});
 
-		it('replays text and files in history order in one quiet batch, every file inline', async () => {
+		it('replays text and files in history order in one batch, every file inline', async () => {
 			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
 			await transport.connect();
 			mockSession.sendClientContent.mockClear();
@@ -3166,7 +3214,7 @@ describe('GeminiLiveTransport', () => {
 					{ role: 'user', parts: [{ text: 'and this document' }] },
 					{ role: 'user', parts: [{ inlineData: { data: 'cGRm', mimeType: 'application/pdf' } }] },
 				],
-				turnComplete: false,
+				turnComplete: true,
 			});
 			expect(mockSession.sendRealtimeInput).not.toHaveBeenCalled();
 			const d = transport.getDiagnostics().upstream;
@@ -3744,6 +3792,298 @@ describe('GeminiLiveTransport', () => {
 			await transport.reconnect({ resumptionHandle: 'h_from_state' });
 			const config = capturedConnectConfig.config as Record<string, unknown>;
 			expect(config.sessionResumption).toBeUndefined();
+		});
+	});
+
+	describe('historyConfig', () => {
+		const HISTORY: ReplayItem[] = [
+			{ type: 'text', role: 'user', text: 'Where is order 1234?' },
+			{ type: 'text', role: 'assistant', text: 'Order 1234 has shipped.' },
+		];
+		const setupConfig = () => capturedConnectConfig.config as Record<string, unknown>;
+		const DECLARED = { initialHistoryInClientContent: true };
+
+		it('a fresh session declares none', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
+		});
+
+		it.each([
+			['gemini-3.1-flash-live-preview', true],
+			['gemini-3.8-live', true],
+			['gemini-3.8-live-extended-thinking', true],
+			['gemini-4-live', true],
+			['gemini-4-live-preview-01', true],
+			['gemini-2.5-flash-native-audio-preview-12-2025', false],
+			['gemini-2.5-flash-native-audio-preview-09-2025', false],
+			['gemini-live-2.5-flash-preview', false],
+			['some-other-live-model', false],
+		])('declaresReplayedHistory(%s) is %s', (model, declared) => {
+			expect(declaresReplayedHistory(model)).toBe(declared);
+		});
+
+		const replayOn = async (model: string, kind: 'reconnect' | 'transfer') => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key', model }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			mockSession.sendRealtimeInput.mockClear();
+			transport.onSessionReady = () => transport.sendAudio('AAAA');
+			if (kind === 'reconnect') {
+				await transport.reconnect({ conversationHistory: HISTORY });
+			} else {
+				await transport.transferSession(
+					{ instructions: 'New agent' },
+					{ conversationHistory: HISTORY },
+				);
+			}
+			const [history] = mockSession.sendClientContent.mock.invocationCallOrder;
+			const [audio] = mockSession.sendRealtimeInput.mock.invocationCallOrder;
+			return { history: history as number, audio: audio as number };
+		};
+
+		describe.each(['reconnect', 'transfer'] as const)('a %s that replays', (kind) => {
+			it.each([
+				'gemini-3.1-flash-live-preview',
+				'gemini-3.8-live',
+				'gemini-3.8-live-extended-thinking',
+				'gemini-4-live',
+			])('on %s declares the history and ends it, before readiness', async (model) => {
+				const order = await replayOn(model, kind);
+				expect(setupConfig().historyConfig).toEqual(DECLARED);
+				expect(mockSession.sendClientContent).toHaveBeenCalledTimes(1);
+				expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+					expect.objectContaining({ turnComplete: true }),
+				);
+				expect(order.history).toBeLessThan(order.audio);
+			});
+
+			it.each(['gemini-2.5-flash-native-audio-preview-12-2025', 'some-other-live-model'])(
+				'on %s sends the quiet replay once the connection is up, as before',
+				async (model) => {
+					const order = await replayOn(model, kind);
+					expect(setupConfig()).not.toHaveProperty('historyConfig');
+					expect(mockSession.sendClientContent).toHaveBeenCalledTimes(1);
+					expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+						expect.objectContaining({ turnComplete: false }),
+					);
+					// After connect() returned, so after the readiness callback.
+					expect(order.audio).toBeLessThan(order.history);
+				},
+			);
+		});
+
+		// The order main keeps: the replay is sent once connect() has returned, so after
+		// setup-ok and both readiness callbacks.
+		const MAIN_REPLAY_ORDER = ['onSetupComplete', 'onSessionReady', 'replay'];
+		const replayCallOrder = async (model: string, kind: 'reconnect' | 'transfer') => {
+			const onSetupComplete = vi.fn();
+			const onSessionReady = vi.fn();
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key', model }, { onSetupComplete });
+			await transport.connect();
+			onSetupComplete.mockClear();
+			mockSession.sendClientContent.mockClear();
+			transport.onSessionReady = onSessionReady;
+			if (kind === 'reconnect') {
+				await transport.reconnect({ conversationHistory: HISTORY });
+			} else {
+				await transport.transferSession(
+					{ instructions: 'New agent' },
+					{ conversationHistory: HISTORY },
+				);
+			}
+			const calls = {
+				onSetupComplete: onSetupComplete.mock.invocationCallOrder,
+				onSessionReady: onSessionReady.mock.invocationCallOrder,
+				replay: mockSession.sendClientContent.mock.invocationCallOrder,
+			};
+			for (const order of Object.values(calls)) expect(order).toHaveLength(1);
+			return Object.entries(calls)
+				.sort(([, a], [, b]) => (a[0] as number) - (b[0] as number))
+				.map(([name]) => name);
+		};
+
+		describe.each(['reconnect', 'transfer'] as const)('the order of a %s replay', (kind) => {
+			it.each([
+				'gemini-2.5-flash-native-audio-preview-12-2025',
+				'gemini-2.5-flash-native-audio-preview-09-2025',
+				'some-other-live-model',
+			])("on %s is main's: the readiness callbacks, then the replay", async (model) => {
+				expect(await replayCallOrder(model, kind)).toEqual(MAIN_REPLAY_ORDER);
+			});
+
+			// A declared history is history only until its turnComplete, and realtime input
+			// is taken only after it; the readiness callbacks may already send some.
+			it.each(['gemini-3.1-flash-live-preview', 'gemini-3.8-live', 'gemini-4-live'])(
+				'on %s sends the declared history before the readiness callbacks',
+				async (model) => {
+					expect(await replayCallOrder(model, kind)).toEqual([
+						'replay',
+						'onSetupComplete',
+						'onSessionReady',
+					]);
+				},
+			);
+		});
+
+		it('a reconnect that replays the conversation declares it, then ends the history', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			await transport.reconnect({ conversationHistory: HISTORY });
+			expect(setupConfig().historyConfig).toEqual(DECLARED);
+			// The server takes client content as history until turnComplete: true.
+			expect(mockSession.sendClientContent).toHaveBeenCalledTimes(1);
+			expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+				expect.objectContaining({ turnComplete: true }),
+			);
+		});
+
+		it.each([
+			['no state', undefined],
+			['no conversation history', {}],
+			['an empty conversation history', { conversationHistory: [] }],
+			['a resumption handle', { resumptionHandle: 'h_state', conversationHistory: HISTORY }],
+			['a string handle', 'h_legacy'],
+		])('a reconnect with %s declares none and replays nothing', async (_, state) => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			await transport.reconnect(state);
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
+			expect(mockSession.sendClientContent).not.toHaveBeenCalled();
+		});
+
+		it('sessionResumption: false replays on reconnect even with a state handle, and declares it', async () => {
+			const transport = new GeminiLiveTransport(
+				{ apiKey: 'test-key', sessionResumption: false },
+				{},
+			);
+			await transport.connect();
+			await transport.reconnect({ resumptionHandle: 'h_state', conversationHistory: HISTORY });
+			expect(setupConfig().historyConfig).toEqual(DECLARED);
+		});
+
+		it('a transfer that replays the conversation declares it, then ends the history', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			await transport.transferSession(
+				{ instructions: 'New agent' },
+				{ conversationHistory: HISTORY },
+			);
+			expect(setupConfig().historyConfig).toEqual(DECLARED);
+			expect(mockSession.sendClientContent).toHaveBeenCalledTimes(1);
+			expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+				expect.objectContaining({ turnComplete: true }),
+			);
+		});
+
+		it('replayHistory() on a connection that declared none stays quiet (turnComplete: false)', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			transport.replayHistory(HISTORY);
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
+			expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+				expect.objectContaining({ turnComplete: false }),
+			);
+		});
+
+		it('a transfer that resumes the session declares none and replays nothing', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			await transport.transferSession(
+				{ instructions: 'New agent' },
+				{ resumptionHandle: 'h_state', conversationHistory: HISTORY },
+			);
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
+			expect(mockSession.sendClientContent).not.toHaveBeenCalled();
+		});
+
+		it.each(['reconnect', 'transfer'] as const)(
+			'on a %s, the history goes out before a readiness callback sends',
+			async (kind) => {
+				const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+				await transport.connect();
+				mockSession.sendClientContent.mockClear();
+				mockSession.sendRealtimeInput.mockClear();
+				// Realtime input before the history ends is refused by the server.
+				transport.onSessionReady = () => transport.sendAudio('AAAA');
+				if (kind === 'reconnect') {
+					await transport.reconnect({ conversationHistory: HISTORY });
+				} else {
+					await transport.transferSession(
+						{ instructions: 'New agent' },
+						{ conversationHistory: HISTORY },
+					);
+				}
+				const [history] = mockSession.sendClientContent.mock.invocationCallOrder;
+				const [audio] = mockSession.sendRealtimeInput.mock.invocationCallOrder;
+				expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+					expect.objectContaining({ turnComplete: true }),
+				);
+				expect(audio).toBeDefined();
+				expect(history).toBeLessThan(audio as number);
+			},
+		);
+
+		it('a history the connection cannot be sent fails the reconnect before it is ready', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			const ready = vi.fn();
+			transport.onSessionReady = ready;
+			mockSession.sendClientContent.mockImplementationOnce(() => {
+				throw new Error('send failed');
+			});
+			await expect(transport.reconnect({ conversationHistory: HISTORY })).rejects.toThrow(
+				'send failed',
+			);
+			expect(transport.isConnected).toBe(false);
+			expect(ready).not.toHaveBeenCalled();
+		});
+
+		it('only the replaying dial declares it: the next one does not', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			await transport.reconnect({ conversationHistory: HISTORY });
+			expect(setupConfig().historyConfig).toEqual(DECLARED);
+			await transport.reconnect();
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
+		});
+	});
+
+	describe('a live.connect that rejects before setupComplete (@google/genai 3.x)', () => {
+		it('fails connect() with the SDK error at once, without waiting for the deadline', async () => {
+			// An error event the SDK reports by rejecting connect, with no close: before 3.x
+			// nothing settled the dial until the connect deadline.
+			vi.mocked(GoogleGenAI).mockImplementationOnce(
+				() =>
+					({
+						live: {
+							connect: vi.fn(async (params: Record<string, unknown>) => {
+								const cbs = params.callbacks as Record<string, (...args: unknown[]) => void>;
+								cbs.onopen?.();
+								cbs.onerror?.({ message: 'socket hang up' });
+								throw new Error('Live connection failed before setup completed: socket hang up');
+							}),
+						},
+					}) as unknown as GoogleGenAI,
+			);
+			const transport = new GeminiLiveTransport(
+				{ apiKey: 'test-key', connectTimeoutMs: 60_000 },
+				{},
+			);
+			const onError = vi.fn();
+			transport.onError = onError;
+			await expect(transport.connect()).rejects.toThrow(
+				'Live connection failed before setup completed: socket hang up',
+			);
+			expect(onError).toHaveBeenCalledWith(
+				expect.objectContaining({ recoverable: true, error: expect.any(Error) }),
+			);
+			expect(transport.isConnected).toBe(false);
 		});
 	});
 });
