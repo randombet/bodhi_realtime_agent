@@ -471,9 +471,17 @@ describe('GeminiLiveTransport', () => {
 				transport.sendToolResponse([response]);
 				return newResponse(before, name).scheduling;
 			};
-			const switchModel = async (transport: GeminiLiveTransport, model: string) => {
+			const switchModel = async (
+				transport: GeminiLiveTransport,
+				model: string,
+				tools?: ToolDefinition[],
+			) => {
 				await transport.disconnect();
-				await transport.connect({ auth: { type: 'api_key', apiKey: 'test-key' }, model });
+				await transport.connect({
+					auth: { type: 'api_key', apiKey: 'test-key' },
+					model,
+					...(tools && { tools }),
+				});
 			};
 
 			it('on Extended Thinking, sends no BLOCKING and no scheduling, and keeps no BLOCKING in the map', async () => {
@@ -536,7 +544,7 @@ describe('GeminiLiveTransport', () => {
 				const transport = open({
 					apiKey: 'test-key',
 					model: 'gemini-3.8-live',
-					tools: [tool('restart', 'BLOCKING')],
+					tools: [tool('restart', 'BLOCKING'), tool('lookup', 'NON_BLOCKING')],
 				});
 				await transport.connect();
 				expect(blockingWarnings()).toHaveLength(0);
@@ -552,6 +560,8 @@ describe('GeminiLiveTransport', () => {
 				await switchModel(transport, 'gemini-3.8-live');
 				expect(blockingWarnings()).toHaveLength(1);
 				expect(declaredBehaviors().get('restart')).toBe('BLOCKING');
+				expect(schedulingFor(transport, 'lookup')).toBe('WHEN_IDLE');
+				expect(schedulingFor(transport, 'restart')).toBeUndefined();
 
 				await switchModel(transport, ET);
 				expect(blockingWarnings()).toHaveLength(2);
@@ -559,6 +569,15 @@ describe('GeminiLiveTransport', () => {
 				await switchModel(transport, `${ET}-preview-01`);
 				expect(blockingWarnings()).toHaveLength(3);
 				expect(blockingWarnings()[2]).toContain(`${ET}-preview-01 supports`);
+
+				// A model change alone never changes which tools are NON_BLOCKING, so swap them too.
+				await switchModel(transport, 'gemini-3.8-live', [
+					tool('restart', 'NON_BLOCKING'),
+					tool('lookup', 'BLOCKING'),
+				]);
+				expect(blockingWarnings()).toHaveLength(3);
+				expect(schedulingFor(transport, 'restart')).toBe('WHEN_IDLE');
+				expect(schedulingFor(transport, 'lookup')).toBeUndefined();
 			});
 
 			it('warns again when a transfer returns after dropping nothing, or drops something new', async () => {
