@@ -16,6 +16,7 @@ import type {
 	ContentTurn,
 	LLMTransport,
 	RealtimeLLMUsageEvent,
+	ReplayItem,
 } from '../../src/types/transport.js';
 
 // Mock @google/genai
@@ -3091,13 +3092,14 @@ describe('GeminiLiveTransport', () => {
 			// Should have reconnected (close + connect)
 			expect(mockSession.close).toHaveBeenCalled();
 
-			// Should have replayed the conversation history
+			// Should have replayed the conversation history, as the new connection's
+			// initial history (its setup declared historyConfig)
 			expect(mockSession.sendClientContent).toHaveBeenCalledWith({
 				turns: [
 					{ role: 'user', parts: [{ text: 'hello' }] },
 					{ role: 'model', parts: [{ text: 'hi' }] },
 				],
-				turnComplete: false,
+				turnComplete: true,
 			});
 		});
 
@@ -3127,7 +3129,7 @@ describe('GeminiLiveTransport', () => {
 						parts: [{ text: '[Previous tool result for ask_openclaw: "sent"]' }],
 					},
 				],
-				turnComplete: false,
+				turnComplete: true,
 			});
 
 			const replayPayload = mockSession.sendClientContent.mock.calls[0][0];
@@ -3135,7 +3137,7 @@ describe('GeminiLiveTransport', () => {
 			expect(JSON.stringify(replayPayload)).not.toContain('functionResponse');
 		});
 
-		it('replays text and files in history order in one quiet batch, every file inline', async () => {
+		it('replays text and files in history order in one batch, every file inline', async () => {
 			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
 			await transport.connect();
 			mockSession.sendClientContent.mockClear();
@@ -3166,7 +3168,7 @@ describe('GeminiLiveTransport', () => {
 					{ role: 'user', parts: [{ text: 'and this document' }] },
 					{ role: 'user', parts: [{ inlineData: { data: 'cGRm', mimeType: 'application/pdf' } }] },
 				],
-				turnComplete: false,
+				turnComplete: true,
 			});
 			expect(mockSession.sendRealtimeInput).not.toHaveBeenCalled();
 			const d = transport.getDiagnostics().upstream;
@@ -3744,6 +3746,148 @@ describe('GeminiLiveTransport', () => {
 			await transport.reconnect({ resumptionHandle: 'h_from_state' });
 			const config = capturedConnectConfig.config as Record<string, unknown>;
 			expect(config.sessionResumption).toBeUndefined();
+		});
+	});
+
+	describe('historyConfig', () => {
+		const HISTORY: ReplayItem[] = [
+			{ type: 'text', role: 'user', text: 'Where is order 1234?' },
+			{ type: 'text', role: 'assistant', text: 'Order 1234 has shipped.' },
+		];
+		const setupConfig = () => capturedConnectConfig.config as Record<string, unknown>;
+		const DECLARED = { initialHistoryInClientContent: true };
+
+		it('a fresh session declares none', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
+		});
+
+		it('a reconnect that replays the conversation declares it, then ends the history', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			await transport.reconnect({ conversationHistory: HISTORY });
+			expect(setupConfig().historyConfig).toEqual(DECLARED);
+			// The server takes client content as history until turnComplete: true.
+			expect(mockSession.sendClientContent).toHaveBeenCalledTimes(1);
+			expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+				expect.objectContaining({ turnComplete: true }),
+			);
+		});
+
+		it.each([
+			['no state', undefined],
+			['no conversation history', {}],
+			['an empty conversation history', { conversationHistory: [] }],
+			['a resumption handle', { resumptionHandle: 'h_state', conversationHistory: HISTORY }],
+			['a string handle', 'h_legacy'],
+		])('a reconnect with %s declares none and replays nothing', async (_, state) => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			await transport.reconnect(state);
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
+			expect(mockSession.sendClientContent).not.toHaveBeenCalled();
+		});
+
+		it('sessionResumption: false replays on reconnect even with a state handle, and declares it', async () => {
+			const transport = new GeminiLiveTransport(
+				{ apiKey: 'test-key', sessionResumption: false },
+				{},
+			);
+			await transport.connect();
+			await transport.reconnect({ resumptionHandle: 'h_state', conversationHistory: HISTORY });
+			expect(setupConfig().historyConfig).toEqual(DECLARED);
+		});
+
+		it('a transfer that replays the conversation declares it, then ends the history', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			await transport.transferSession(
+				{ instructions: 'New agent' },
+				{ conversationHistory: HISTORY },
+			);
+			expect(setupConfig().historyConfig).toEqual(DECLARED);
+			expect(mockSession.sendClientContent).toHaveBeenCalledTimes(1);
+			expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+				expect.objectContaining({ turnComplete: true }),
+			);
+		});
+
+		it('replayHistory() on a connection that declared none stays quiet (turnComplete: false)', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			transport.replayHistory(HISTORY);
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
+			expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+				expect.objectContaining({ turnComplete: false }),
+			);
+		});
+
+		it('a transfer that resumes the session declares none and replays nothing', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			mockSession.sendClientContent.mockClear();
+			await transport.transferSession(
+				{ instructions: 'New agent' },
+				{ resumptionHandle: 'h_state', conversationHistory: HISTORY },
+			);
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
+			expect(mockSession.sendClientContent).not.toHaveBeenCalled();
+		});
+
+		it.each(['reconnect', 'transfer'] as const)(
+			'on a %s, the history goes out before a readiness callback sends',
+			async (kind) => {
+				const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+				await transport.connect();
+				mockSession.sendClientContent.mockClear();
+				mockSession.sendRealtimeInput.mockClear();
+				// Realtime input before the history ends is refused by the server.
+				transport.onSessionReady = () => transport.sendAudio('AAAA');
+				if (kind === 'reconnect') {
+					await transport.reconnect({ conversationHistory: HISTORY });
+				} else {
+					await transport.transferSession(
+						{ instructions: 'New agent' },
+						{ conversationHistory: HISTORY },
+					);
+				}
+				const [history] = mockSession.sendClientContent.mock.invocationCallOrder;
+				const [audio] = mockSession.sendRealtimeInput.mock.invocationCallOrder;
+				expect(mockSession.sendClientContent).toHaveBeenCalledWith(
+					expect.objectContaining({ turnComplete: true }),
+				);
+				expect(audio).toBeDefined();
+				expect(history).toBeLessThan(audio as number);
+			},
+		);
+
+		it('a history the connection cannot be sent fails the reconnect before it is ready', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			const ready = vi.fn();
+			transport.onSessionReady = ready;
+			mockSession.sendClientContent.mockImplementationOnce(() => {
+				throw new Error('send failed');
+			});
+			await expect(transport.reconnect({ conversationHistory: HISTORY })).rejects.toThrow(
+				'send failed',
+			);
+			expect(transport.isConnected).toBe(false);
+			expect(ready).not.toHaveBeenCalled();
+		});
+
+		it('only the replaying dial declares it: the next one does not', async () => {
+			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
+			await transport.connect();
+			await transport.reconnect({ conversationHistory: HISTORY });
+			expect(setupConfig().historyConfig).toEqual(DECLARED);
+			await transport.reconnect();
+			expect(setupConfig()).not.toHaveProperty('historyConfig');
 		});
 	});
 

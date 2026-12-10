@@ -45,7 +45,10 @@
 			],
 			"sessionResumption": {},
 			"inputAudioTranscription": {},
-			"outputAudioTranscription": {}
+			"outputAudioTranscription": {},
+			"historyConfig": {
+				"initialHistoryInClientContent": true
+			}
 		}
 	},
 	{
@@ -84,7 +87,7 @@
 					"role": "model"
 				}
 			],
-			"turnComplete": false
+			"turnComplete": true
 		}
 	}
 ]

@@ -730,6 +730,12 @@ export class GeminiLiveTransport implements LLMTransport {
 	private _firstAudioFired = false;
 	/** Whether the transport should emit text output (used by external TTS pipelines). */
 	private _textMode = false;
+	/** The conversation reconnect() or transferSession() replays into the dial they
+	 *  start next; that connect() takes and clears it. */
+	private nextDialHistory: ReplayItem[] | null = null;
+	/** The current dial's initial history, sent when its setupComplete arrives, and
+	 *  how that dial fails if the send throws. */
+	private setupReplay: { history: ReplayItem[]; fail: (error: Error) => void } | null = null;
 	/**
 	 * True when text-mode is satisfied by output audio transcription instead of
 	 * model text parts (native-audio model compatibility path).
@@ -919,6 +925,9 @@ export class GeminiLiveTransport implements LLMTransport {
 	 *  it is applied before connecting.
 	 */
 	async connect(transportConfig?: LLMTransportConfig): Promise<void> {
+		// Read before any await: set by reconnect()/transferSession() for this dial only.
+		const initialHistory = this.nextDialHistory;
+		this.nextDialHistory = null;
 		if (transportConfig) {
 			this.applyTransportConfig(transportConfig);
 		}
@@ -1011,6 +1020,13 @@ export class GeminiLiveTransport implements LLMTransport {
 			connectConfig.sessionResumption = {};
 		}
 
+		// A fresh connection that reconnect()/transferSession() replays the conversation
+		// into says so in its setup: the server then takes client content as history
+		// until a turnComplete: true, which ends it without a model call.
+		if (initialHistory) {
+			connectConfig.historyConfig = { initialHistoryInClientContent: true };
+		}
+
 		if (this.config.speechConfig?.voiceName && !this._textMode) {
 			connectConfig.speechConfig = {
 				voiceConfig: { prebuiltVoiceConfig: { voiceName: this.config.speechConfig.voiceName } },
@@ -1101,6 +1117,7 @@ export class GeminiLiveTransport implements LLMTransport {
 			pending = hold;
 		}
 		this.pendingSetup = pending;
+		this.setupReplay = initialHistory ? { history: initialHistory, fail: failSetup } : null;
 		this.lifecycle.beginAttempt(gen, handleSupplied);
 		// @google/genai 2.x and later resolve live.connect only after setupComplete, and hand setupComplete (and
 		// anything before it) to onmessage before it returns the session. Handled then, setupComplete's
@@ -1468,17 +1485,14 @@ export class GeminiLiveTransport implements LLMTransport {
 				}
 			}
 
-			await this.connect();
-
 			// A resumed Gemini Live session already has server-side context. Replaying
 			// history after resume duplicates state and can send Live-invalid tool parts.
-			if (
-				!resumptionHandle &&
-				typeof stateOrHandle === 'object' &&
-				stateOrHandle?.conversationHistory?.length
-			) {
-				this.#replayHistory(stateOrHandle.conversationHistory);
-			}
+			const history =
+				!resumptionHandle && typeof stateOrHandle === 'object'
+					? stateOrHandle?.conversationHistory
+					: undefined;
+			this.nextDialHistory = history?.length ? history : null;
+			await this.connect();
 		} finally {
 			clearTimeout(timer);
 		}
@@ -2045,14 +2059,12 @@ export class GeminiLiveTransport implements LLMTransport {
 			}
 		}
 		const resumingSession = !!resumptionHandle;
-		await this.disconnect();
-		await this.connect();
-
 		// If Gemini resumes the previous Live session, server-side context is already
 		// present. Only replay for a fresh session that has no resumption handle.
-		if (!resumingSession && state?.conversationHistory?.length) {
-			this.#replayHistory(state.conversationHistory);
-		}
+		const history = resumingSession ? undefined : state?.conversationHistory;
+		await this.disconnect();
+		this.nextDialHistory = history?.length ? history : null;
+		await this.connect();
 	}
 
 	// --- Private helpers ---
@@ -2107,7 +2119,9 @@ export class GeminiLiveTransport implements LLMTransport {
 	/** Convert ReplayItem[] to Gemini Content format and send as client content.
 	 *  ES-private (`#`) so the public `replayHistory` can guard differently later; reconnect/transfer
 	 *  recovery calls this directly (unguarded, may run per session). */
-	#replayHistory(items: ReplayItem[]): void {
+	/** `initialHistory`: the connection's setup declared historyConfig, so this replay is its
+	 *  initial history and ends with turnComplete: true; otherwise it stays quiet (false). */
+	#replayHistory(items: ReplayItem[], initialHistory = false): void {
 		if (!this.session || items.length === 0) return;
 		const turns: Array<{ role: string; parts: Array<Record<string, unknown>> }> = [];
 
@@ -2159,7 +2173,7 @@ export class GeminiLiveTransport implements LLMTransport {
 		// the items hold (inline history media included).
 		const { raw, wire } = clientContentBytes(turns);
 		this.sendTextTracked(raw, wire, false, (session) =>
-			session.sendClientContent({ turns, turnComplete: false }),
+			session.sendClientContent({ turns, turnComplete: initialHistory }),
 		);
 	}
 
@@ -2345,6 +2359,19 @@ export class GeminiLiveTransport implements LLMTransport {
 			// Set up: a disconnect() from here on (a setup-ok observer's included)
 			// closes a connection, it no longer fails the connect.
 			this.pendingSetup = null;
+			// A replayed conversation is this connection's initial history: it goes out
+			// first, before any setup-ok observer or readiness callback can send. A
+			// connection whose history could not be sent is unusable, so it fails the dial.
+			const replay = this.setupReplay;
+			this.setupReplay = null;
+			if (replay) {
+				try {
+					this.#replayHistory(replay.history, true);
+				} catch (err) {
+					replay.fail(err instanceof Error ? err : new Error(String(err)));
+					return;
+				}
+			}
 			this.lifecycle.setupOk();
 			// Resolve the connect() promise so callers know Gemini is ready
 			if (this.setupResolver) {
