@@ -194,10 +194,14 @@ export function isGemini4LiveModel(model: string): boolean {
 	return /^gemini-4-live(?:-|$)/.test(model);
 }
 
-/** Whether `model` is a Gemini 3.x Live model or Gemini 4 Live: the models the
- *  model checks below treat alike. */
+/** Whether `model` is a Gemini 3.x Live model or Gemini 4 Live: a 3.x id with a `live`
+ *  segment (`gemini-3.8-live`, `gemini-3.8-live-extended-thinking`,
+ *  `gemini-3.1-flash-live-preview`), or {@link isGemini4LiveModel}. A non-Live id such as
+ *  `gemini-3.8-pro` is not one. The model checks below take their 3.x and 4 Live list from it. */
 export function isGemini3Or4LiveModel(model: string): boolean {
-	return /^gemini-3[.-]/i.test(model) || isGemini4LiveModel(model);
+	return (
+		/^gemini-3(?:\.\d+)*-(?:[a-z0-9.]+-)*live(?:-|$)/i.test(model) || isGemini4LiveModel(model)
+	);
 }
 
 /** Live model variants that run functions NON_BLOCKING only: Google's Live API model
@@ -221,7 +225,8 @@ const NON_BLOCKING_ONLY_LIVE_MODEL = /-extended-thinking(?:-|$)/i;
  *  unmeasured model is never sent one on our initiative. */
 export function defaultsToBlockingBehavior(model: string): boolean {
 	return (
-		(/^gemini-3\.8(?:[-.]|$)/.test(model) || isGemini4LiveModel(model)) &&
+		isGemini3Or4LiveModel(model) &&
+		/^gemini-(?:3\.8[-.]|4-)/i.test(model) &&
 		!NON_BLOCKING_ONLY_LIVE_MODEL.test(model)
 	);
 }
@@ -231,18 +236,14 @@ export function defaultsToBlockingBehavior(model: string): boolean {
  *  and gemini-4-live are native-audio (the suffix was dropped once it became the
  *  only mode). */
 export function isNativeAudioLiveModel(model: string): boolean {
-	return /native-audio/i.test(model) || /^gemini-3[.-]/i.test(model) || isGemini4LiveModel(model);
+	return /native-audio/i.test(model) || isGemini3Or4LiveModel(model);
 }
 
 /** Whether generation-triggering content goes to `model` as realtime text
  *  (`sendRealtimeInput({ text })`) instead of client content: the Gemini 3.x Live
  *  models, gemini-4-live, and the 2.5 Live and native-audio models. */
 export function usesRealtimeTextForContent(model: string): boolean {
-	return (
-		/^gemini-3(?:\.\d+)?-.*live/i.test(model) ||
-		/^gemini-2\.5-.*(?:live|native-audio)/i.test(model) ||
-		isGemini4LiveModel(model)
-	);
+	return isGemini3Or4LiveModel(model) || /^gemini-2\.5-.*(?:live|native-audio)/i.test(model);
 }
 
 /** Whether a reconnect or transfer that replays the conversation into a fresh
@@ -415,7 +416,8 @@ export interface GeminiTransportOptions {
 	 *  Unset means `'BLOCKING'` ({@link DEFAULT_FUNCTION_BEHAVIOR}) on gemini-3.8 Live
 	 *  models and gemini-4-live, whose own default is asynchronous; on every other
 	 *  model it sends no `behavior`, leaving the server default those models were
-	 *  measured with ({@link defaultsToBlockingBehavior}). */
+	 *  measured with ({@link defaultsToBlockingBehavior}). `'BLOCKING'` is ignored,
+	 *  with a warning, on gemini-3.8-live-extended-thinking, which refuses it at setup. */
 	functionBehavior?: FunctionBehavior;
 	/** Enable Gemini's built-in Google Search grounding. */
 	googleSearch?: boolean;
@@ -747,6 +749,8 @@ export class GeminiLiveTransport implements LLMTransport {
 	} = {
 		byTool: new Map(),
 	};
+	/** Model and settings of the last dropped-BLOCKING warning, so a reconnect does not repeat it. */
+	private droppedBlockingWarned = '';
 	/** Upstream send counters for the current generation; reset on `setupComplete`. */
 	private upstream: UpstreamCounters = freshUpstreamCounters();
 	/** Attempt/generation identity, fed this transport's `dialGen` (the fence in
@@ -1044,17 +1048,32 @@ export class GeminiLiveTransport implements LLMTransport {
 		if (this.config.googleSearch) {
 			toolEntries.push({ googleSearch: {} });
 		}
-		const fallbackBehavior =
+		// A NON_BLOCKING-only model closes a setup that declares BLOCKING (1007), so an
+		// explicit BLOCKING is ignored there, as if unset.
+		const dropped: string[] = [];
+		const allowed = (behavior: FunctionBehavior | undefined, setting: string) => {
+			if (behavior !== 'BLOCKING' || !NON_BLOCKING_ONLY_LIVE_MODEL.test(model)) return behavior;
+			dropped.push(setting);
+			return undefined;
+		};
+		const fallbackBehavior = allowed(
 			this.config.functionBehavior ??
-			(defaultsToBlockingBehavior(model) ? DEFAULT_FUNCTION_BEHAVIOR : undefined);
+				(defaultsToBlockingBehavior(model) ? DEFAULT_FUNCTION_BEHAVIOR : undefined),
+			'functionBehavior',
+		);
+		const tools = (this.config.tools ?? []).map((tool) => ({
+			tool,
+			behavior: allowed(tool.behavior, `tool "${tool.name}"`),
+		}));
 		this.liveBehaviors = {
-			byTool: new Map((this.config.tools ?? []).map((t) => [t.name, t.behavior])),
+			byTool: new Map(tools.map(({ tool, behavior }) => [tool.name, behavior])),
 			fallback: fallbackBehavior,
 		};
-		if (this.config.tools?.length) {
+		this.warnDroppedBlocking(model, dropped);
+		if (tools.length) {
 			toolEntries.push({
-				functionDeclarations: this.config.tools.map((tool) =>
-					toolToDeclaration(tool, fallbackBehavior),
+				functionDeclarations: tools.map(({ tool, behavior }) =>
+					toolToDeclaration(tool, behavior ?? fallbackBehavior),
 				),
 			});
 		}
@@ -1753,18 +1772,38 @@ export class GeminiLiveTransport implements LLMTransport {
 		this.lastAudioSentAt = Date.now();
 	}
 
-	/** Send tool execution results back to Gemini (legacy API). */
+	/** Send tool execution results back to Gemini (legacy API). A response's own
+	 *  `scheduling` is passed through, except to a NON_BLOCKING-only model, which
+	 *  closes the connection on one (1007). */
 	sendToolResponse(
 		responses: Array<{ id?: string; name?: string; response?: Record<string, unknown> }>,
 		scheduling?: 'SILENT' | 'WHEN_IDLE' | 'INTERRUPT',
 	): void {
 		if (!this.session) return;
 		if (this.bufferIfWindingDown(() => this.sendToolResponse(responses, scheduling))) return;
+		const dropScheduling = NON_BLOCKING_ONLY_LIVE_MODEL.test(
+			this.config.model ?? DEFAULT_GEMINI_LIVE_MODEL,
+		);
 		this.session.sendToolResponse({
-			functionResponses: responses.map((r) =>
-				r.response === undefined ? r : { ...r, response: sanitizeForStruct(r.response) },
-			),
+			functionResponses: responses.map((r) => {
+				const { scheduling: _dropped, ...unscheduled } = r as typeof r & { scheduling?: unknown };
+				const entry = dropScheduling ? unscheduled : r;
+				return entry.response === undefined
+					? entry
+					: { ...entry, response: sanitizeForStruct(entry.response) };
+			}),
 		});
+	}
+
+	/** Warns once per model and settings that BLOCKING was ignored on a NON_BLOCKING-only model. */
+	private warnDroppedBlocking(model: string, dropped: string[]): void {
+		const key = dropped.length ? `${model}|${dropped.join(',')}` : '';
+		if (key === this.droppedBlockingWarned) return;
+		this.droppedBlockingWarned = key;
+		if (!key) return;
+		console.warn(
+			`[GeminiLiveTransport] ${model} supports NON_BLOCKING function calls only and refuses BLOCKING at setup; ignoring BLOCKING on ${dropped.join(', ')}.`,
+		);
 	}
 
 	/**
@@ -2643,12 +2682,11 @@ export class GeminiLiveTransport implements LLMTransport {
 }
 
 /** Convert a ToolDefinition to a Gemini function declaration (name + description + JSON Schema),
- *  with `behavior` when the tool or the transport sets one. */
+ *  with `behavior` when one is given: the one connect() resolved for the tool on its model. */
 export function toolToDeclaration(
 	tool: ToolDefinition,
-	fallbackBehavior?: FunctionBehavior,
+	behavior?: FunctionBehavior,
 ): Record<string, unknown> {
-	const behavior = tool.behavior ?? fallbackBehavior;
 	return {
 		name: tool.name,
 		description: tool.description,

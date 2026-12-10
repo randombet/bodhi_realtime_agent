@@ -40,8 +40,9 @@ export interface ToolDefinition {
 	 *  to the transport's `functionBehavior`. If that is unset too, gemini-3.8-live and
 	 *  gemini-4-live get `'BLOCKING'`, since their own default runs a call asynchronously; every
 	 *  other model, gemini-3.8-live-extended-thinking included, is sent no behavior and keeps
-	 *  its own default (`defaultsToBlockingBehavior` in the Gemini transport). Ignored by
-	 *  non-Gemini transports. */
+	 *  its own default (`defaultsToBlockingBehavior` in the Gemini transport).
+	 *  `'BLOCKING'` is ignored, with a warning, on gemini-3.8-live-extended-thinking, which
+	 *  refuses it at setup. Ignored by non-Gemini transports. */
 	behavior?: FunctionBehavior;
 	/** Execution timeout in milliseconds (default 30 000). */
 	timeout?: number;

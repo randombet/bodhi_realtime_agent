@@ -31,6 +31,13 @@ Numbers in parentheses are pull requests.
 - Tools on `gemini-3.8-live-extended-thinking` are no longer declared
   `behavior: BLOCKING`, which that model refuses at setup. They carry no
   behavior, so they run NON_BLOCKING, the only mode it supports. ([#75])
+- On `gemini-3.8-live-extended-thinking`, a `BLOCKING` set on a tool or as the
+  transport's `functionBehavior` is ignored, with a warning, instead of being
+  declared and refused at setup, and the legacy `sendToolResponse` no longer
+  passes a response's own `scheduling` to it. ([#78])
+- The transport's Gemini 3.x Live checks (declared replay history, native audio,
+  realtime text, the BLOCKING default) match only Live model ids, so a non-Live
+  3.x id such as `gemini-3.8-pro` no longer takes the Live paths. ([#78])
 
 ## 0.5.0
 
@@ -142,3 +149,4 @@ Numbers in parentheses are pull requests.
 [#73]: https://github.com/randombet/bodhi_realtime_agent/pull/73
 [#75]: https://github.com/randombet/bodhi_realtime_agent/pull/75
 [#76]: https://github.com/randombet/bodhi_realtime_agent/pull/76
+[#78]: https://github.com/randombet/bodhi_realtime_agent/pull/78

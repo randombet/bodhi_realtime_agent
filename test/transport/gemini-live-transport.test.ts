@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { type FunctionResponse, GoogleGenAI } from '@google/genai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { ValidationError } from '../../src/core/errors.js';
@@ -10,6 +10,7 @@ import {
 	type LiveUsageMetadata,
 	declaresReplayedHistory,
 	defaultsToBlockingBehavior,
+	isGemini3Or4LiveModel,
 	isGemini4LiveModel,
 	isNativeAudioLiveModel,
 	resolveGeminiRealtimeInputConfig,
@@ -311,6 +312,89 @@ describe('GeminiLiveTransport', () => {
 				{ functionResponses: Array<Record<string, unknown>> },
 			];
 			expect(call.functionResponses[0]).not.toHaveProperty('scheduling');
+		});
+
+		// Extended Thinking closes a setup that declares BLOCKING (1007), so an explicit
+		// BLOCKING is ignored there with one warning, and the session can start.
+		const declarationsWith = async (
+			transport: GeminiLiveTransport,
+		): Promise<Array<Record<string, unknown>>> => {
+			await transport.connect();
+			const config = capturedConnectConfig.config as Record<string, unknown>;
+			const [entry] = config.tools as Array<{
+				functionDeclarations: Array<Record<string, unknown>>;
+			}>;
+			return entry.functionDeclarations;
+		};
+
+		it.each(['gemini-3.8-live-extended-thinking', 'gemini-3.8-live-extended-thinking-preview-01'])(
+			'ignores a tool BLOCKING on a NON_BLOCKING-only variant, warning once across reconnects (%s)',
+			async (model) => {
+				const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+				const blocking: ToolDefinition = {
+					...createTestTool(),
+					name: 'restart',
+					behavior: 'BLOCKING',
+				};
+				const nonBlocking: ToolDefinition = {
+					...createTestTool(),
+					name: 'lookup',
+					behavior: 'NON_BLOCKING',
+				};
+				const transport = new GeminiLiveTransport(
+					{ apiKey: 'test-key', model, tools: [createTestTool(), blocking, nonBlocking] },
+					{},
+				);
+				const declarations = await declarationsWith(transport);
+				expect(declarations.map((d) => [d.name, d.behavior])).toEqual([
+					['search', undefined],
+					['restart', undefined],
+					['lookup', 'NON_BLOCKING'],
+				]);
+				await transport.reconnect();
+				const [, again] = (
+					capturedConnectConfig.config as {
+						tools: Array<{ functionDeclarations: Array<Record<string, unknown>> }>;
+					}
+				).tools[0].functionDeclarations;
+				expect(again).not.toHaveProperty('behavior');
+				const warnings = warn.mock.calls.filter(([m]) => String(m).includes('ignoring BLOCKING'));
+				expect(warnings).toHaveLength(1);
+				expect(warnings[0]?.[0]).toContain(`${model} supports NON_BLOCKING function calls only`);
+				expect(warnings[0]?.[0]).toContain('tool "restart"');
+				warn.mockRestore();
+			},
+		);
+
+		it('ignores a transport functionBehavior BLOCKING on a NON_BLOCKING-only variant, with a warning', async () => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const transport = new GeminiLiveTransport(
+				{
+					apiKey: 'test-key',
+					model: 'gemini-3.8-live-extended-thinking',
+					tools: [createTestTool()],
+					functionBehavior: 'BLOCKING',
+				},
+				{},
+			);
+			const [declaration] = await declarationsWith(transport);
+			expect(declaration).not.toHaveProperty('behavior');
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(warn.mock.calls[0]?.[0]).toContain('ignoring BLOCKING on functionBehavior');
+			warn.mockRestore();
+		});
+
+		it('keeps an explicit BLOCKING, with no warning, on a model that supports it', async () => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const blocking: ToolDefinition = { ...createTestTool(), behavior: 'BLOCKING' };
+			const transport = new GeminiLiveTransport(
+				{ apiKey: 'test-key', model: 'gemini-3.1-flash-live-preview', tools: [blocking] },
+				{},
+			);
+			const [declaration] = await declarationsWith(transport);
+			expect(declaration).toHaveProperty('behavior', 'BLOCKING');
+			expect(warn).not.toHaveBeenCalled();
+			warn.mockRestore();
 		});
 
 		it('still writes an explicit transport functionBehavior on an unmeasured model', async () => {
@@ -826,6 +910,38 @@ describe('GeminiLiveTransport', () => {
 				functionResponses: [{ id: 'fc_1', name: 'search', response: { results: [] } }],
 			});
 		});
+
+		// The legacy API forwards each response as given, its own `scheduling` included.
+		const scheduledResponse = (): FunctionResponse => ({
+			id: 'fc_1',
+			name: 'search',
+			response: { results: [] },
+			scheduling: 'WHEN_IDLE' as FunctionResponse['scheduling'],
+		});
+
+		it('passes a response-level scheduling through to a model that supports it', async () => {
+			const transport = new GeminiLiveTransport(
+				{ apiKey: 'test-key', model: 'gemini-3.8-live' },
+				{},
+			);
+			await transport.connect();
+			transport.sendToolResponse([scheduledResponse()]);
+			expect(mockSession.sendToolResponse).toHaveBeenCalledWith({
+				functionResponses: [scheduledResponse()],
+			});
+		});
+
+		it.each(['gemini-3.8-live-extended-thinking', 'gemini-3.8-live-extended-thinking-preview-01'])(
+			'strips a response-level scheduling for a NON_BLOCKING-only variant (%s)',
+			async (model) => {
+				const transport = new GeminiLiveTransport({ apiKey: 'test-key', model }, {});
+				await transport.connect();
+				transport.sendToolResponse([scheduledResponse()], 'WHEN_IDLE');
+				expect(mockSession.sendToolResponse).toHaveBeenCalledWith({
+					functionResponses: [{ id: 'fc_1', name: 'search', response: { results: [] } }],
+				});
+			},
+		);
 
 		it('sanitizes each response for the protobuf Struct wire type', async () => {
 			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
@@ -4192,6 +4308,11 @@ describe('Gemini Live model checks', () => {
 			realtimeText: true,
 		},
 		{ model: 'unknown-live-model', blocking: false, nativeAudio: false, realtimeText: false },
+		// 3.x ids that are not Live models get none of the Live paths.
+		{ model: 'gemini-3.8-pro', blocking: false, nativeAudio: false, realtimeText: false },
+		{ model: 'gemini-3.1-flash', blocking: false, nativeAudio: false, realtimeText: false },
+		// A dotted sub-version keeps its family's path.
+		{ model: 'gemini-3.8.1-live', blocking: true, nativeAudio: true, realtimeText: true },
 	];
 
 	it.each(cases)('$model: BLOCKING by default is $blocking', ({ model, blocking }) => {
@@ -4208,6 +4329,36 @@ describe('Gemini Live model checks', () => {
 			expect(usesRealtimeTextForContent(model)).toBe(realtimeText);
 		},
 	);
+
+	it.each([
+		'gemini-3.8-live',
+		'gemini-3.8-live-extended-thinking',
+		'gemini-3.8-live-extended-thinking-preview-01',
+		'gemini-3.1-flash-live-preview',
+		'gemini-3.8.1-live',
+		'gemini-4-live',
+		'gemini-4-live-preview-01-2027',
+	])('%s is a Gemini 3.x or 4 Live model', (model) => {
+		expect(isGemini3Or4LiveModel(model)).toBe(true);
+		expect(declaresReplayedHistory(model)).toBe(true);
+	});
+
+	it.each([
+		'gemini-3.8-pro',
+		'gemini-3.1-flash',
+		'gemini-3-pro-preview',
+		'gemini-3.8-livestream',
+		'gemini-30-live',
+		'gemini-4.1-live',
+		'gemini-4',
+		'models/gemini-3.8-live',
+		'models/gemini-4-live',
+		'gemini-2.5-flash-native-audio-preview-12-2025',
+		'gemini-live-2.5-flash-preview',
+	])('%s is not a Gemini 3.x or 4 Live model', (model) => {
+		expect(isGemini3Or4LiveModel(model)).toBe(false);
+		expect(declaresReplayedHistory(model)).toBe(false);
+	});
 
 	it.each(['gemini-4-live', 'gemini-4-live-preview-01-2027'])('%s is Gemini 4 Live', (model) => {
 		expect(isGemini4LiveModel(model)).toBe(true);
