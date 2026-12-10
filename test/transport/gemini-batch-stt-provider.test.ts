@@ -8,7 +8,7 @@ import { generateSilence, generateTone } from '../__tests__/helpers/test-audio.j
 const mockGenerateContent = vi.fn();
 
 vi.mock('@google/genai', () => ({
-	GoogleGenAI: vi.fn().mockImplementation(() => ({
+	GoogleGenAI: vi.fn(() => ({
 		models: {
 			generateContent: mockGenerateContent,
 		},

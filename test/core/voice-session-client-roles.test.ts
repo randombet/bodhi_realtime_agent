@@ -15,7 +15,7 @@ vi.mock('@google/genai', () => {
 	let mockSession: Record<string, ReturnType<typeof vi.fn>> | null = null;
 
 	return {
-		GoogleGenAI: vi.fn().mockImplementation(() => ({
+		GoogleGenAI: vi.fn(() => ({
 			live: {
 				connect: vi.fn(async (params: Record<string, unknown>) => {
 					const cbs = params.callbacks as Record<string, (...args: unknown[]) => void>;

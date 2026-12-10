@@ -110,12 +110,12 @@ describe('MainAgentActor', () => {
 			const callOrder: string[] = [];
 
 			const general = makeAgent('general', {
-				onExit: vi.fn().mockImplementation(() => {
+				onExit: vi.fn(() => {
 					callOrder.push('onExit:general');
 				}),
 			});
 			const booking = makeAgent('booking', {
-				onEnter: vi.fn().mockImplementation(() => {
+				onEnter: vi.fn(() => {
 					callOrder.push('onEnter:booking');
 				}),
 			});

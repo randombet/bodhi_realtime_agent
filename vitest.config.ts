@@ -15,6 +15,9 @@ export default defineConfig({
 		// including them here makes the examples regression net part of the single
 		// `pnpm test` invocation (modularization plan migration step M3).
 		include: ['test/**/*.test.ts', 'examples/test/**/*.test.ts'],
+		// Restore every spy and reset every mock before each test, so nothing one test sets leaks.
+		// A mock keeps an implementation passed to vi.fn(impl); one set by .mockImplementation is reset.
+		restoreMocks: true,
 		coverage: {
 			provider: 'v8',
 			include: ['src/**/*.ts'],

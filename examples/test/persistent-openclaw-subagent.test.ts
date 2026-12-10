@@ -12,11 +12,11 @@ const TINY_PNG_B64 =
 function createMockClient(): OpenClawClient {
 	let callCount = 0;
 	return {
-		chatSend: vi.fn().mockImplementation(async () => {
+		chatSend: vi.fn(async () => {
 			callCount++;
 			return { runId: `run-${callCount}` };
 		}),
-		nextChatEvent: vi.fn().mockImplementation(
+		nextChatEvent: vi.fn(
 			async (runId: string): Promise<ChatEvent> => ({
 				source: 'chat',
 				runId,

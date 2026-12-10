@@ -61,7 +61,7 @@ const sdk = vi.hoisted(() => ({
 }));
 
 vi.mock('@google/genai', () => ({
-	GoogleGenAI: vi.fn().mockImplementation((options: Record<string, unknown>) => {
+	GoogleGenAI: vi.fn((options: Record<string, unknown>) => {
 		sdk.clientOptions.push(options);
 		return {
 			live: {

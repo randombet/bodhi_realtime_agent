@@ -41,7 +41,7 @@ vi.mock('@google/genai', () => {
 	const connectConfigs: Record<string, unknown>[] = [];
 
 	return {
-		GoogleGenAI: vi.fn().mockImplementation(() => ({
+		GoogleGenAI: vi.fn(() => ({
 			live: {
 				connect: vi.fn(async (params: Record<string, unknown>) => {
 					connectConfigs.push(params.config as Record<string, unknown>);

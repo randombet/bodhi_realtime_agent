@@ -14,7 +14,7 @@ import type {
 } from '../../src/types/history.js';
 
 vi.mock('@google/genai', () => ({
-	GoogleGenAI: vi.fn().mockImplementation(() => ({
+	GoogleGenAI: vi.fn(() => ({
 		live: {
 			connect: vi.fn(async (params: Record<string, unknown>) => {
 				const cbs = params.callbacks as Record<string, (...args: unknown[]) => void>;

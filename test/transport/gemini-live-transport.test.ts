@@ -44,7 +44,7 @@ const mockSession = {
 };
 
 vi.mock('@google/genai', () => ({
-	GoogleGenAI: vi.fn().mockImplementation(() => ({
+	GoogleGenAI: vi.fn(() => ({
 		live: {
 			connect: vi.fn(async (params: Record<string, unknown>) => {
 				capturedConnectConfig = params;
@@ -363,7 +363,6 @@ describe('GeminiLiveTransport', () => {
 				expect(warnings).toHaveLength(1);
 				expect(warnings[0]?.[0]).toContain(`${model} supports NON_BLOCKING function calls only`);
 				expect(warnings[0]?.[0]).toContain('tool "restart"');
-				warn.mockRestore();
 			},
 		);
 
@@ -382,7 +381,6 @@ describe('GeminiLiveTransport', () => {
 			expect(declaration).not.toHaveProperty('behavior');
 			expect(warn).toHaveBeenCalledTimes(1);
 			expect(warn.mock.calls[0]?.[0]).toContain('ignoring BLOCKING on functionBehavior');
-			warn.mockRestore();
 		});
 
 		it('keeps an explicit BLOCKING, with no warning, on a model that supports it', async () => {
@@ -395,7 +393,6 @@ describe('GeminiLiveTransport', () => {
 			const [declaration] = await declarationsWith(transport);
 			expect(declaration).toHaveProperty('behavior', 'BLOCKING');
 			expect(warn).not.toHaveBeenCalled();
-			warn.mockRestore();
 		});
 
 		// Extended Thinking's BLOCKING filter and its warning, end to end: checked on the wire
@@ -411,13 +408,9 @@ describe('GeminiLiveTransport', () => {
 			beforeEach(() => {
 				warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 			});
-			// Runs after a failed assertion too, so no spy or keepalive timer outlives its test.
+			// Runs after a failed assertion too, so no keepalive timer outlives its test.
 			afterEach(async () => {
-				try {
-					await Promise.all(opened.splice(0).map((transport) => transport.disconnect()));
-				} finally {
-					warn.mockRestore();
-				}
+				await Promise.all(opened.splice(0).map((transport) => transport.disconnect()));
 			});
 
 			const ET = 'gemini-3.8-live-extended-thinking';
@@ -2230,7 +2223,6 @@ describe('GeminiLiveTransport', () => {
 				expect.stringContaining('onRealtimeLLMUsage observer threw'),
 				expect.any(Error),
 			);
-			warn.mockRestore();
 		});
 
 		it('a throwing observer on `turnComplete` still fires `onTurnComplete` and closes the server turn', async () => {
@@ -2271,7 +2263,6 @@ describe('GeminiLiveTransport', () => {
 			cbs.onmessage({ serverContent: { turnComplete: true } });
 			expect(phases).toEqual(['update', 'final']);
 			expect(warn).toHaveBeenCalledTimes(2);
-			warn.mockRestore();
 		});
 
 		it('raw and normalized usage both fire for one message', async () => {
@@ -2354,11 +2345,10 @@ describe('GeminiLiveTransport', () => {
 		it('sendFile slots by kind: image->video, audio/*->audio, other->unsupportedMime', async () => {
 			const transport = new GeminiLiveTransport({ apiKey: 'test-key' }, {});
 			await transport.connect();
-			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			vi.spyOn(console, 'warn').mockImplementation(() => {});
 			transport.sendFile(B64, 'image/jpeg');
 			transport.sendFile(B64, 'audio/wav');
 			transport.sendFile(B64, 'application/pdf');
-			warnSpy.mockRestore();
 
 			const d = transport.getDiagnostics().upstream;
 			expect(d.audio.queued).toBe(1);
@@ -3217,7 +3207,6 @@ describe('GeminiLiveTransport', () => {
 
 			expect(transport.getDiagnostics().upstream.text.threw).toBe(1);
 			expect(warnSpy).toHaveBeenCalled();
-			warnSpy.mockRestore();
 		});
 	});
 
@@ -3259,7 +3248,6 @@ describe('GeminiLiveTransport', () => {
 				expect.stringContaining('unsupported mimeType "application/pdf"'),
 			);
 			expect(transport.getDiagnostics().upstream.video.unsupportedMime).toBe(1);
-			warnSpy.mockRestore();
 		});
 	});
 
@@ -3957,7 +3945,6 @@ describe('GeminiLiveTransport', () => {
 				expect.stringContaining('onGenerationEnd observer threw'),
 				expect.any(Error),
 			);
-			warn.mockRestore();
 		});
 
 		it('throwing generation observers do not suppress dispatch on the same message', async () => {
@@ -4010,7 +3997,6 @@ describe('GeminiLiveTransport', () => {
 					expect.any(Error),
 				);
 			}
-			warn.mockRestore();
 		});
 
 		it('onModelTurnStart and the generation callbacks receive the id, on both callback forms', async () => {
@@ -4072,7 +4058,6 @@ describe('GeminiLiveTransport', () => {
 			// across tests is implementation-dependent, just ensure ≥0 and don't
 			// crash when the latch already fired in another test)
 			expect(warnSpy).toBeDefined();
-			warnSpy.mockRestore();
 		});
 
 		it('sessionResumption.handle wins over legacy resumptionHandle when both set', async () => {
