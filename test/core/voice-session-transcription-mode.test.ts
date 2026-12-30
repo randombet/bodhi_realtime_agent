@@ -498,4 +498,171 @@ describe('VoiceSession — Phase 3 transcription mode', () => {
 			expect(fedBytes).toBe(4800);
 		});
 	});
+
+	describe('microphone frames captured while the transport reconnects', () => {
+		const frame = (sample: number) => {
+			const b = Buffer.alloc(960);
+			for (let i = 0; i < b.length; i += 2) b.writeInt16LE(sample, i);
+			return b;
+		};
+		const captured = (
+			s: VoiceSession,
+			frames: Buffer[],
+			gateActiveAtCapture = false,
+			stretch?: number,
+		) => {
+			const internals = s as unknown as {
+				clientTransport: Record<string, unknown>;
+				dictation: { audioStretch: number };
+				drainCapturedInboundFrames(reason: string): Buffer[];
+				userTurnEvidence: { lastDrainedSpeechAtMs: number | null };
+			};
+			const stretchAtCapture = stretch ?? internals.dictation.audioStretch;
+			internals.clientTransport.stopInboundCapture = () =>
+				frames.map((data) => ({ data, voiced: true, gateActiveAtCapture, stretchAtCapture }));
+			return internals;
+		};
+
+		it('go to the whisper provider in transcription mode, as live audio does', async () => {
+			const t = createMockTransport();
+			const whisper = createMockSttProvider();
+			session = buildSession({ transport: t, whisperProvider: whisper });
+			await session.setTranscriptionMode('transcription');
+			const frames = [frame(2000), frame(-2000)];
+			const internals = captured(session, frames);
+
+			expect(internals.drainCapturedInboundFrames('reconnect')).toEqual([]);
+			expect(t.__sentAudio).toEqual([]);
+			expect(whisper.__fed).toEqual(frames.map((f) => f.toString('base64')));
+			expect(internals.userTurnEvidence.lastDrainedSpeechAtMs).toBeNull();
+		});
+
+		it('go to the whisper provider when they were captured behind the greeting gate', async () => {
+			const t = createMockTransport();
+			const whisper = createMockSttProvider();
+			session = buildSession({ transport: t, whisperProvider: whisper });
+			await session.setTranscriptionMode('transcription');
+
+			captured(session, [frame(2000)], true).drainCapturedInboundFrames('reconnect');
+			expect(whisper.__fed).toHaveLength(1);
+		});
+
+		it('are dropped when the mode changed between recording and drain', async () => {
+			const t = createMockTransport();
+			const whisper = createMockSttProvider();
+			session = buildSession({ transport: t, whisperProvider: whisper });
+			const channel = (
+				session as unknown as {
+					clientTransport: { _captureClassifier(data: Buffer): { stretch?: number } };
+				}
+			).clientTransport;
+			const recordedNow = () => channel._captureClassifier(frame(2000)).stretch;
+
+			expect(recordedNow()).toBe(0);
+			await session.setTranscriptionMode('transcription');
+			expect(recordedNow()).toBe(1);
+
+			// Recorded in agent mode, drained in transcription mode.
+			captured(session, [frame(2000)], false, 0).drainCapturedInboundFrames('reconnect');
+			expect(t.__sentAudio).toEqual([]);
+			expect(whisper.__fed).toEqual([]);
+
+			// Recorded in transcription mode, drained after it ended.
+			await session.setTranscriptionMode('agent');
+			captured(session, [frame(2000)], false, 1).drainCapturedInboundFrames('reconnect');
+			expect(t.__sentAudio).toEqual([]);
+			expect(whisper.__fed).toEqual([]);
+
+			// Recorded in agent mode before that run, drained in agent mode after it.
+			captured(session, [frame(2000)], false, 0).drainCapturedInboundFrames('reconnect');
+			expect(t.__sentAudio).toEqual([]);
+
+			// The same, with transcription mode on again: it belongs to the earlier run.
+			await session.setTranscriptionMode('transcription');
+			expect(recordedNow()).toBe(2);
+			captured(session, [frame(2000)], false, 1).drainCapturedInboundFrames('reconnect');
+			expect(t.__sentAudio).toEqual([]);
+			expect(whisper.__fed).toEqual([]);
+		});
+
+		it.each(['a channel that returns bare frames', 'frames without a tag'])(
+			'%s: dropped when the mode changed since the buffering started',
+			async (kind) => {
+				const t = createMockTransport();
+				const whisper = createMockSttProvider();
+				session = buildSession({ transport: t, whisperProvider: whisper });
+				const internals = session as unknown as {
+					clientTransport: Record<string, unknown>;
+					sessionManager: { transitionTo(state: string): void };
+					drainCapturedInboundFrames(reason: string): Buffer[];
+				};
+				const channel = internals.clientTransport;
+				if (kind === 'frames without a tag') {
+					channel.stopInboundCapture = () => [
+						{ data: frame(2000), voiced: true, gateActiveAtCapture: false },
+					];
+				} else {
+					channel.stopInboundCapture = undefined;
+					channel.stopBuffering = () => [frame(2000)];
+				}
+				const reconnect = async (during?: () => Promise<void>) => {
+					internals.sessionManager.transitionTo('RECONNECTING');
+					await during?.();
+					internals.drainCapturedInboundFrames('reconnect');
+					internals.sessionManager.transitionTo('ACTIVE');
+				};
+				internals.sessionManager.transitionTo('CONNECTING');
+				internals.sessionManager.transitionTo('ACTIVE');
+
+				await reconnect(() => session.setTranscriptionMode('transcription'));
+				expect([t.__sentAudio.length, whisper.__fed.length]).toEqual([0, 0]);
+				await reconnect();
+				expect([t.__sentAudio.length, whisper.__fed.length]).toEqual([0, 1]);
+				await reconnect(() => session.setTranscriptionMode('agent'));
+				expect([t.__sentAudio.length, whisper.__fed.length]).toEqual([0, 1]);
+				await reconnect();
+				expect([t.__sentAudio.length, whisper.__fed.length]).toEqual([1, 1]);
+			},
+		);
+
+		it('are dropped when the whisper provider they waited for does not start', async () => {
+			const t = createMockTransport();
+			const whisper = createMockSttProvider();
+			const start = whisper.start.bind(whisper);
+			whisper.start = async () => {
+				captured(session, [frame(2000)]).drainCapturedInboundFrames('reconnect');
+				throw new Error('refused');
+			};
+			session = buildSession({ transport: t, whisperProvider: whisper });
+			await expect(session.setTranscriptionMode('transcription')).rejects.toThrow('refused');
+
+			whisper.start = start;
+			await session.setTranscriptionMode('transcription');
+			expect(whisper.__fed).toEqual([]);
+			expect(t.__sentAudio).toEqual([]);
+		});
+
+		it('wait for the whisper provider when it is still starting', async () => {
+			const t = createMockTransport();
+			const whisper = createMockSttProvider();
+			const start = whisper.start.bind(whisper);
+			let ready = () => {};
+			whisper.start = async () => {
+				await new Promise<void>((r) => {
+					ready = r;
+				});
+				await start();
+			};
+			session = buildSession({ transport: t, whisperProvider: whisper });
+			const entering = session.setTranscriptionMode('transcription');
+			await new Promise((r) => setTimeout(r, 0));
+
+			captured(session, [frame(2000)]).drainCapturedInboundFrames('reconnect');
+			expect(whisper.__fed).toEqual([]);
+			ready();
+			await entering;
+			expect(whisper.__fed).toHaveLength(1);
+			expect(t.__sentAudio).toEqual([]);
+		});
+	});
 });

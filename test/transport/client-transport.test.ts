@@ -750,6 +750,33 @@ describe('ClientTransport pre-client interception', () => {
 		});
 	});
 
+	it('keeps each captured frame with its own tag when the full buffer evicts the oldest', async () => {
+		transport = new ClientTransport(TEST_PORT, {});
+		await transport.start();
+		let n = 0;
+		transport.installInboundCaptureClassifier(() => ({
+			voiced: false,
+			gateActive: false,
+			stretch: n++ >= 4 ? 1 : 0,
+		}));
+		const client = await open();
+		await tick();
+		transport.startBuffering();
+		// Three seconds of audio: only the newest two seconds are kept.
+		for (let i = 0; i < 6; i++) client.send(Buffer.alloc(16_000, i));
+		await tick();
+
+		const captured = transport.stopInboundCapture();
+		expect(captured.map((f) => [f.data[0], f.stretchAtCapture])).toEqual([
+			[2, 0],
+			[3, 0],
+			[4, 1],
+			[5, 1],
+		]);
+		client.close();
+		await closed(client);
+	});
+
 	describe('?verify=1', () => {
 		it('is rejected 4409 client-busy while a real client is attached', async () => {
 			const onVerifierConnected = vi.fn();

@@ -162,6 +162,7 @@ function build(
 	const deps: DictationControllerDeps = {
 		transport,
 		getAudioRouter: () => ({
+			discardTransitionBuffer: () => {},
 			drainTransitionBufferToWhisper: () => {
 				drainCount += 1;
 			},

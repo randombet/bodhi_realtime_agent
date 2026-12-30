@@ -53,6 +53,23 @@ export const CLOSE_CODE_VERIFIER_PREEMPTED = 4411;
 /** Close reason paired with {@link CLOSE_CODE_VERIFIER_PREEMPTED}. */
 export const CLOSE_REASON_VERIFIER_PREEMPTED = 'verifier-preempted';
 
+/** @internal What the session notes about a microphone frame as the channel captures it. */
+export interface InboundCaptureTag {
+	voiced: boolean;
+	gateActive: boolean;
+	/** `DictationController.audioStretch` as the frame arrived. */
+	stretch?: number;
+}
+
+/** @internal A captured microphone frame with its tag. */
+export interface CapturedInboundFrame {
+	data: Buffer;
+	voiced: boolean;
+	gateActiveAtCapture: boolean;
+	/** Absent when the channel does not note the mode. */
+	stretchAtCapture?: number;
+}
+
 /**
  * WebSocket server that bridges a client audio app to the framework.
  *
@@ -91,9 +108,8 @@ export class ClientTransport {
 	 *  transport holds only the closure, never a GreetingController reference.
 	 *  Tags are captured at INGRESS (a drain-time gate read recreates the
 	 *  end-state race the design forbids). */
-	private _captureClassifier: ((data: Buffer) => { voiced: boolean; gateActive: boolean }) | null =
-		null;
-	private _capturedTags: Array<{ voiced: boolean; gateActive: boolean }> = [];
+	private _captureClassifier: ((data: Buffer) => InboundCaptureTag) | null = null;
+	private _capturedTags: InboundCaptureTag[] = [];
 	/** Audio (binary) and JSON (text) share the one WebSocket and are sent
 	 *  synchronously in call order, so this transport supports the
 	 *  playback-state protocol. */
@@ -361,9 +377,7 @@ export class ClientTransport {
 
 	/** @internal H2: install the session's frame classifier for the NEXT
 	 *  buffering window (gate predicate + lightweight energy check). */
-	installInboundCaptureClassifier(
-		classifier: (data: Buffer) => { voiced: boolean; gateActive: boolean },
-	): void {
+	installInboundCaptureClassifier(classifier: (data: Buffer) => InboundCaptureTag): void {
 		this._captureClassifier = classifier;
 	}
 
@@ -372,16 +386,22 @@ export class ClientTransport {
 	 *  when no classifier was installed. Outbound-only channel
 	 *  implementations have no equivalent — they structurally cannot return
 	 *  captured input. */
-	stopInboundCapture(): Array<{ data: Buffer; voiced: boolean; gateActiveAtCapture: boolean }> {
+	stopInboundCapture(): CapturedInboundFrame[] {
 		this._buffering = false;
 		const frames = this.audioBuffer.drain();
 		const tags = this._capturedTags;
 		this._capturedTags = [];
-		return frames.map((data, i) => ({
-			data,
-			voiced: tags[i]?.voiced ?? false,
-			gateActiveAtCapture: tags[i]?.gateActive ?? false,
-		}));
+		// The buffer evicts its oldest frames when full; the tags keep them all.
+		const evicted = Math.max(0, tags.length - frames.length);
+		return frames.map((data, i) => {
+			const tag = tags[i + evicted];
+			return {
+				data,
+				voiced: tag?.voiced ?? false,
+				gateActiveAtCapture: tag?.gateActive ?? false,
+				stretchAtCapture: tag?.stretch,
+			};
+		});
 	}
 
 	/** True when a REAL client is attached and open. Verifier and probe
