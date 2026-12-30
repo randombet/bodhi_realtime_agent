@@ -57,8 +57,8 @@ export const CLOSE_REASON_VERIFIER_PREEMPTED = 'verifier-preempted';
 export interface InboundCaptureTag {
 	voiced: boolean;
 	gateActive: boolean;
-	/** Which dictation (transcription mode) run the frame arrived in; 0 outside one. */
-	dictation?: number;
+	/** `DictationController.audioStretch` as the frame arrived. */
+	stretch?: number;
 }
 
 /** @internal A captured microphone frame with its tag. */
@@ -67,7 +67,7 @@ export interface CapturedInboundFrame {
 	voiced: boolean;
 	gateActiveAtCapture: boolean;
 	/** Absent when the channel does not note the mode. */
-	dictationAtCapture?: number;
+	stretchAtCapture?: number;
 }
 
 /**
@@ -399,7 +399,7 @@ export class ClientTransport {
 				data,
 				voiced: tag?.voiced ?? false,
 				gateActiveAtCapture: tag?.gateActive ?? false,
-				dictationAtCapture: tag?.dictation,
+				stretchAtCapture: tag?.stretch,
 			};
 		});
 	}

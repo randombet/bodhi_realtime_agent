@@ -1891,7 +1891,7 @@ export class VoiceSession {
 		).installInboundCaptureClassifier?.((data) => ({
 			voiced: pcmChunksContainSpeech([data]),
 			gateActive: this.greeting.shouldDropOutbound(),
-			dictation: this.dictation.activeRun,
+			stretch: this.dictation.audioStretch,
 		}));
 		this.agentRouter.drainBufferedInbound = () => this.drainCapturedInboundFrames('transfer');
 
@@ -3604,9 +3604,10 @@ export class VoiceSession {
 	 *  live gate read), records BufferedInboundEvidence, and returns the
 	 *  ADMITTED buffers for the reconnect speech verdict. A frame
 	 *  captured during dictation, gated or not, goes to the dictation provider
-	 *  and is not returned; it is dropped when that dictation has ended since.
-	 *  Channels without inbound capture (hosted adapter, Direct RTC)
-	 *  fall back to their legacy stopBuffering contract (returns []). */
+	 *  and is not returned. A frame is dropped when the transcription mode
+	 *  changed since its capture. Channels without inbound capture (hosted
+	 *  adapter, Direct RTC) fall back to their legacy stopBuffering contract
+	 *  (returns []). */
 	private drainCapturedInboundFrames(reason: 'reconnect' | 'goaway' | 'transfer'): Buffer[] {
 		const channel = this.clientTransport as unknown as {
 			stopInboundCapture?: () => CapturedInboundFrame[];
@@ -3614,14 +3615,16 @@ export class VoiceSession {
 		const admitted: Buffer[] = [];
 		let voicedCount = 0;
 		let discarded = 0;
-		let afterDictation = 0;
-		const run = this.dictation.activeRun;
+		let modeChanged = 0;
+		const stretch = this.dictation.audioStretch;
 		if (typeof channel.stopInboundCapture === 'function') {
 			for (const f of channel.stopInboundCapture()) {
-				const captured = f.dictationAtCapture ?? run;
-				if (captured) {
-					if (captured === run) this.audioRouter.routeDrainedToDictation(f.data);
-					else afterDictation++;
+				if ((f.stretchAtCapture ?? stretch) !== stretch) {
+					modeChanged++;
+					continue;
+				}
+				if (stretch > 0) {
+					this.audioRouter.routeDrainedToDictation(f.data);
 					continue;
 				}
 				if (f.gateActiveAtCapture) {
@@ -3636,7 +3639,7 @@ export class VoiceSession {
 			}
 		} else {
 			for (const data of this.clientTransport.stopBuffering()) {
-				if (run) this.audioRouter.routeDrainedToDictation(data);
+				if (stretch > 0) this.audioRouter.routeDrainedToDictation(data);
 				else admitted.push(data);
 			}
 		}
@@ -3650,9 +3653,9 @@ export class VoiceSession {
 		if (discarded > 0) {
 			this.log(`[H2] drain discarded ${discarded} gate-captured frame(s) (reason=${reason})`);
 		}
-		if (afterDictation > 0) {
+		if (modeChanged > 0) {
 			this.log(
-				`[H2] drain dropped ${afterDictation} frame(s) captured before dictation ended (reason=${reason})`,
+				`[H2] drain dropped ${modeChanged} frame(s) captured in another transcription mode (reason=${reason})`,
 			);
 		}
 		this.userTurnEvidence.recordBufferedInbound({

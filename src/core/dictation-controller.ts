@@ -210,11 +210,12 @@ export class DictationController {
 		return this.internalMode;
 	}
 
-	/** Number of the dictation run that live microphone audio goes to now; 0 when it goes to the agent. */
-	get activeRun(): number {
+	/** Which stretch of a mode live microphone audio belongs to now, never repeated in a session:
+	 *  positive while it goes to dictation, zero or negative while it goes to the agent. */
+	get audioStretch(): number {
 		const on =
 			this.internalMode === 'transcription' || this.internalMode === 'starting_transcription';
-		return on ? this.runs : 0;
+		return on ? this.runs : 0 - this.runs;
 	}
 
 	/** True only in agent mode — gates audio output, watchdog arming, the

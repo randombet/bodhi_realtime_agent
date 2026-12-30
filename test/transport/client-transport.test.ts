@@ -757,7 +757,7 @@ describe('ClientTransport pre-client interception', () => {
 		transport.installInboundCaptureClassifier(() => ({
 			voiced: false,
 			gateActive: false,
-			dictation: n++ >= 4 ? 1 : 0,
+			stretch: n++ >= 4 ? 1 : 0,
 		}));
 		const client = await open();
 		await tick();
@@ -767,7 +767,7 @@ describe('ClientTransport pre-client interception', () => {
 		await tick();
 
 		const captured = transport.stopInboundCapture();
-		expect(captured.map((f) => [f.data[0], f.dictationAtCapture])).toEqual([
+		expect(captured.map((f) => [f.data[0], f.stretchAtCapture])).toEqual([
 			[2, 0],
 			[3, 0],
 			[4, 1],
