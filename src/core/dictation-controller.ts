@@ -43,7 +43,7 @@ export interface DictationControllerDeps {
 	/** Audio router — `drainTransitionBufferToWhisper()` flushes the buffered
 	 *  transition frames on entry to transcription mode. Reached through a getter
 	 *  because the router may be constructed independently of the controller. */
-	getAudioRouter(): { drainTransitionBufferToWhisper(): void };
+	getAudioRouter(): { drainTransitionBufferToWhisper(): void; discardTransitionBuffer(): void };
 	eventBus: EventBus;
 	/** The session id (carried in `session.transcription_mode_changed` publishes). */
 	getSessionId(): string;
@@ -77,6 +77,7 @@ export interface DictationControllerDeps {
  */
 export class DictationController {
 	private internalMode: InternalTranscriptionMode = 'agent';
+	private runs = 0;
 	private readonly whisperProvider?: STTProvider;
 	private dictationBuffer: string[] = [];
 	private readonly transcriptListeners = new Set<(event: DictationTranscriptEvent) => void>();
@@ -200,12 +201,20 @@ export class DictationController {
 		// session start so it lines up with sttProvider's existing pattern.
 		if (config.transcriptionMode === 'transcription') {
 			this.internalMode = 'transcription';
+			this.runs = 1;
 		}
 	}
 
 	/** Current internal transcription mode (single source of truth). */
 	get mode(): InternalTranscriptionMode {
 		return this.internalMode;
+	}
+
+	/** Number of the dictation run that live microphone audio goes to now; 0 when it goes to the agent. */
+	get activeRun(): number {
+		const on =
+			this.internalMode === 'transcription' || this.internalMode === 'starting_transcription';
+		return on ? this.runs : 0;
 	}
 
 	/** True only in agent mode — gates audio output, watchdog arming, the
@@ -302,6 +311,8 @@ export class DictationController {
 
 	/** Agent → transcription transition. */
 	async enterTranscriptionMode(): Promise<void> {
+		this.runs++;
+		this.deps.getAudioRouter().discardTransitionBuffer();
 		this.internalMode = 'starting_transcription';
 		// Quiesce the transport so any in-flight response stops emitting.
 		// Optional method — fall back to the framework-layer guard.
