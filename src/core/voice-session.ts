@@ -802,6 +802,9 @@ export class VoiceSession {
 	private clientTransport!: IClientChannel;
 	/** Set when `clientMedia.kind === 'direct_rtc'` for WebSocket JSON signaling routing. */
 	private directRtcChannel: DirectRtcClientChannel | null = null;
+	/** `DictationController.audioStretch` when the client channel last began to buffer: the
+	 *  mode of a frame without a tag of its own. 0 (agent mode, never changed) before that. */
+	private stretchAtBufferingStart = 0;
 	/** Assigned in `buildAgentRouter`, called unconditionally from the constructor. */
 	private agentRouter!: AgentRouter;
 	private toolExecutor!: ToolExecutor;
@@ -2751,6 +2754,10 @@ export class VoiceSession {
 					payload.toState === 'TRANSFERRING' ||
 					payload.toState === 'UPSTREAM_LOST'
 				) {
+					// Published right before the client channel begins to buffer.
+					if (payload.toState !== 'UPSTREAM_LOST') {
+						this.stretchAtBufferingStart = this.dictation.audioStretch;
+					}
 					// Every reconnect window is judged on its own frames: speech in an earlier window must
 					// not hold this one's drain (GoAway and host recovery never reach onReconnectWindowStart).
 					if (payload.toState === 'RECONNECTING') {
@@ -3605,9 +3612,10 @@ export class VoiceSession {
 	 *  ADMITTED buffers for the reconnect speech verdict. A frame
 	 *  captured during dictation, gated or not, goes to the dictation provider
 	 *  and is not returned. A frame is dropped when the transcription mode
-	 *  changed since its capture. Channels without inbound capture (hosted
-	 *  adapter, Direct RTC) fall back to their legacy stopBuffering contract
-	 *  (returns []). */
+	 *  changed since its capture, or since the buffering started when the
+	 *  frame has no tag. Channels without inbound capture (hosted adapter,
+	 *  Direct RTC) fall back to their legacy stopBuffering contract (returns
+	 *  []; what a custom channel returns there has no tag). */
 	private drainCapturedInboundFrames(reason: 'reconnect' | 'goaway' | 'transfer'): Buffer[] {
 		const channel = this.clientTransport as unknown as {
 			stopInboundCapture?: () => CapturedInboundFrame[];
@@ -3619,7 +3627,7 @@ export class VoiceSession {
 		const stretch = this.dictation.audioStretch;
 		if (typeof channel.stopInboundCapture === 'function') {
 			for (const f of channel.stopInboundCapture()) {
-				if ((f.stretchAtCapture ?? stretch) !== stretch) {
+				if ((f.stretchAtCapture ?? this.stretchAtBufferingStart) !== stretch) {
 					modeChanged++;
 					continue;
 				}
@@ -3639,7 +3647,8 @@ export class VoiceSession {
 			}
 		} else {
 			for (const data of this.clientTransport.stopBuffering()) {
-				if (stretch > 0) this.audioRouter.routeDrainedToDictation(data);
+				if (this.stretchAtBufferingStart !== stretch) modeChanged++;
+				else if (stretch > 0) this.audioRouter.routeDrainedToDictation(data);
 				else admitted.push(data);
 			}
 		}

@@ -509,13 +509,15 @@ describe('VoiceSession — Phase 3 transcription mode', () => {
 			s: VoiceSession,
 			frames: Buffer[],
 			gateActiveAtCapture = false,
-			stretchAtCapture?: number,
+			stretch?: number,
 		) => {
 			const internals = s as unknown as {
 				clientTransport: Record<string, unknown>;
+				dictation: { audioStretch: number };
 				drainCapturedInboundFrames(reason: string): Buffer[];
 				userTurnEvidence: { lastDrainedSpeechAtMs: number | null };
 			};
+			const stretchAtCapture = stretch ?? internals.dictation.audioStretch;
 			internals.clientTransport.stopInboundCapture = () =>
 				frames.map((data) => ({ data, voiced: true, gateActiveAtCapture, stretchAtCapture }));
 			return internals;
@@ -582,6 +584,46 @@ describe('VoiceSession — Phase 3 transcription mode', () => {
 			expect(t.__sentAudio).toEqual([]);
 			expect(whisper.__fed).toEqual([]);
 		});
+
+		it.each(['a channel that returns bare frames', 'frames without a tag'])(
+			'%s: dropped when the mode changed since the buffering started',
+			async (kind) => {
+				const t = createMockTransport();
+				const whisper = createMockSttProvider();
+				session = buildSession({ transport: t, whisperProvider: whisper });
+				const internals = session as unknown as {
+					clientTransport: Record<string, unknown>;
+					sessionManager: { transitionTo(state: string): void };
+					drainCapturedInboundFrames(reason: string): Buffer[];
+				};
+				const channel = internals.clientTransport;
+				if (kind === 'frames without a tag') {
+					channel.stopInboundCapture = () => [
+						{ data: frame(2000), voiced: true, gateActiveAtCapture: false },
+					];
+				} else {
+					channel.stopInboundCapture = undefined;
+					channel.stopBuffering = () => [frame(2000)];
+				}
+				const reconnect = async (during?: () => Promise<void>) => {
+					internals.sessionManager.transitionTo('RECONNECTING');
+					await during?.();
+					internals.drainCapturedInboundFrames('reconnect');
+					internals.sessionManager.transitionTo('ACTIVE');
+				};
+				internals.sessionManager.transitionTo('CONNECTING');
+				internals.sessionManager.transitionTo('ACTIVE');
+
+				await reconnect(() => session.setTranscriptionMode('transcription'));
+				expect([t.__sentAudio.length, whisper.__fed.length]).toEqual([0, 0]);
+				await reconnect();
+				expect([t.__sentAudio.length, whisper.__fed.length]).toEqual([0, 1]);
+				await reconnect(() => session.setTranscriptionMode('agent'));
+				expect([t.__sentAudio.length, whisper.__fed.length]).toEqual([0, 1]);
+				await reconnect();
+				expect([t.__sentAudio.length, whisper.__fed.length]).toEqual([1, 1]);
+			},
+		);
 
 		it('are dropped when the whisper provider they waited for does not start', async () => {
 			const t = createMockTransport();
