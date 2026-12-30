@@ -3599,9 +3599,10 @@ export class VoiceSession {
 	 *  from the local channel, DISCARDS frames whose gate was active at
 	 *  capture, transform-sends the rest (router helper — no retention, no
 	 *  live gate read), records BufferedInboundEvidence, and returns the
-	 *  ADMITTED buffers for the reconnect speech verdict. Channels without
-	 *  inbound capture (hosted adapter, Direct RTC) fall back to their
-	 *  legacy stopBuffering contract (returns []). */
+	 *  ADMITTED buffers for the reconnect speech verdict. During dictation
+	 *  every frame goes to the dictation provider, gated or not, and none is
+	 *  returned. Channels without inbound capture (hosted adapter, Direct RTC)
+	 *  fall back to their legacy stopBuffering contract (returns []). */
 	private drainCapturedInboundFrames(reason: 'reconnect' | 'goaway' | 'transfer'): Buffer[] {
 		const channel = this.clientTransport as unknown as {
 			stopInboundCapture?: () => Array<{
@@ -3615,6 +3616,7 @@ export class VoiceSession {
 		let discarded = 0;
 		if (typeof channel.stopInboundCapture === 'function') {
 			for (const f of channel.stopInboundCapture()) {
+				if (this.audioRouter.routeDrainedToDictation(f.data)) continue;
 				if (f.gateActiveAtCapture) {
 					discarded++;
 					continue;
@@ -3626,7 +3628,9 @@ export class VoiceSession {
 				admitted.push(f.data);
 			}
 		} else {
-			for (const data of this.clientTransport.stopBuffering()) admitted.push(data);
+			for (const data of this.clientTransport.stopBuffering()) {
+				if (!this.audioRouter.routeDrainedToDictation(data)) admitted.push(data);
+			}
 		}
 		for (const data of admitted) {
 			if (this.normalizeDrainedInbound) {

@@ -172,6 +172,16 @@ export class AudioRouter {
 		this.d.transport.sendAudio(transportAudio);
 	}
 
+	/** Take a frame captured while the transport was away when it belongs to dictation, as
+	 *  `handleFromClient` would have. Returns `false` when it is for the agent transport. */
+	routeDrainedToDictation(data: Buffer): boolean {
+		const mode = this.d.getMode();
+		if (mode === 'transcription') this.routeToWhisper(data);
+		else if (mode === 'starting_transcription') this.bufferTransitionFrame(data);
+		else return false;
+		return true;
+	}
+
 	/** Flush buffered transition frames to whisper in FIFO order — called by
 	 *  `setTranscriptionMode` once whisper is ready. */
 	drainTransitionBufferToWhisper(): void {

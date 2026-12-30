@@ -28,6 +28,9 @@ Numbers in parentheses are pull requests.
 
 ### Fixed
 
+- Microphone audio kept while the connection reconnects, or while an agent
+  transfer runs, goes to the dictation provider when transcription mode is on,
+  as live audio does.
 - Tools on `gemini-3.8-live-extended-thinking` are no longer declared
   `behavior: BLOCKING`, which that model refuses at setup. They carry no
   behavior, so they run NON_BLOCKING, the only mode it supports. ([#75])
